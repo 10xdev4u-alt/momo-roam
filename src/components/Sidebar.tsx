@@ -28,7 +28,7 @@ export function Sidebar() {
 
         <div className="rail-actions">
           <Button
-            hierarchy="secondary"
+            hierarchy="tertiary"
             iconStart={<AddIcon />}
             className="new-session"
             onClick={() => createNewSession()}

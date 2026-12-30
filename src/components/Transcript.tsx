@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button, EmptyState } from '@earendil-works/elanor-react';
 import { ContentCopyIcon } from '@earendil-works/elanor-icons-react/content-copy';
-import { useAppState } from '../store/store';
+import { store, useAppState } from '../store/store';
 import { sendToSession } from '../lib/actions';
 import { formatClock } from '../lib/format';
 import type { AnswerRow, Row, UserRow } from '../store/types';
@@ -83,6 +83,12 @@ function AnswerMessageRow({ row, streaming }: { row: AnswerRow; streaming: boole
 export function Transcript() {
   const activeId = useAppState((s) => s.activeSessionId);
   const session = useAppState((s) => (s.activeSessionId ? s.sessions[s.activeSessionId] : undefined));
+  const connection = useAppState((s) =>
+    s.activeSessionId ? s.sessions[s.activeSessionId]?.connection : undefined,
+  );
+  const connectionError = useAppState((s) =>
+    s.activeSessionId ? s.sessions[s.activeSessionId]?.connectionError : undefined,
+  );
   const scrollerRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
 
@@ -114,33 +120,51 @@ export function Transcript() {
   const pending = Boolean(session?.pendingRequestId);
   const tickerLabel = session?.stopping ? 'Stopping…' : session?.streaming ? 'Momo is writing…' : 'Momo is thinking…';
 
-  return (
-    <div className="transcript" ref={scrollerRef} onScroll={onScroll} data-testid="transcript">
-      <div className="transcript-column">
-        {rows.length === 0 && !pending && (
-          <EmptyState.Root className="transcript-empty">
-            <EmptyState.Body>
-              <EmptyState.Copy>
-                <EmptyState.Title level={2}>Say something to Momo</EmptyState.Title>
-                <EmptyState.Description>
-                  Answers stream in here. Sessions and titles stay in this browser; messages are ephemeral for now.
-                </EmptyState.Description>
-              </EmptyState.Copy>
-            </EmptyState.Body>
-          </EmptyState.Root>
-        )}
+  const offline = connection === 'error' || connection === 'disconnected';
 
-        {activeId &&
-          rows.map((row) =>
-            row.kind === 'user' ? (
-              <UserMessageRow key={row.id} row={row} sessionId={activeId} />
-            ) : (
-              <AnswerMessageRow key={row.id} row={row} streaming={Boolean(session?.streaming)} />
-            ),
+  return (
+    <>
+      {offline && (
+        <div className="conn-banner" role="alert" data-testid="connection-banner">
+          <span>
+            {connectionError ?? 'Connection lost'} — reconnecting…
+          </span>
+          <button
+            type="button"
+            className="conn-banner-action"
+            onClick={() => store.dispatch({ type: 'endpoint/forget' })}
+          >
+            Change endpoint
+          </button>
+        </div>
+      )}
+      <div className="transcript" ref={scrollerRef} onScroll={onScroll} data-testid="transcript">
+        <div className="transcript-column">
+          {rows.length === 0 && !pending && (
+            <EmptyState.Root className="transcript-empty">
+              <EmptyState.Body>
+                <EmptyState.Copy>
+                  <EmptyState.Title level={2}>Say something to Momo</EmptyState.Title>
+                  <EmptyState.Description>
+                    Answers stream in here. Sessions and titles stay in this browser; messages are ephemeral for now.
+                  </EmptyState.Description>
+                </EmptyState.Copy>
+              </EmptyState.Body>
+            </EmptyState.Root>
           )}
 
-        {pending && session && <WorkingTicker label={tickerLabel} startedAt={startedAt || session.updatedAt} />}
+          {activeId &&
+            rows.map((row) =>
+              row.kind === 'user' ? (
+                <UserMessageRow key={row.id} row={row} sessionId={activeId} />
+              ) : (
+                <AnswerMessageRow key={row.id} row={row} streaming={Boolean(session?.streaming)} />
+              ),
+            )}
+
+          {pending && session && <WorkingTicker label={tickerLabel} startedAt={startedAt || session.updatedAt} />}
+        </div>
       </div>
-    </div>
+    </>
   );
 }

@@ -955,3 +955,28 @@ textarea {
     padding: 0.55rem 0.5rem;
   }
 }
+
+/* ── Connection banner ──────────────────────────────────────────────── */
+
+.conn-banner {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  padding: 0.4rem 0.75rem;
+  border-bottom: 1px solid var(--hairline);
+  background: var(--semantic-color-background-activity);
+  font-size: 0.8125rem;
+  color: var(--semantic-color-text-negative);
+}
+
+.conn-banner-action {
+  border: 0;
+  background: transparent;
+  color: var(--semantic-color-text-link);
+  font-size: 0.8125rem;
+  text-decoration: underline;
+  cursor: pointer;
+  padding: 0;
+}

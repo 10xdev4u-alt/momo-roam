@@ -10,14 +10,21 @@ Date: 2026-12-31. Sources: `spec/webchannel_v1.json` and `src/channels/web.zig` 
 Reproduce:
 
 ```sh
-# terminal 1
-node spike/mock-webchannel-server.mjs --port 32199 --path /ws-mock --code 123456
+# terminal 1 — mimics Momo's local loopback pairing (code ignored; add --strict-code to enforce it)
+node spike/mock-webchannel-server.mjs --port 32199 --path /ws-mock
 # terminal 2
-node spike/probe.mjs --url ws://127.0.0.1:32199/ws-mock --code 123456
+node spike/probe.mjs --url ws://127.0.0.1:32199/ws-mock
 
 # against a real Momo web channel (loopback; the pairing code is ignored locally)
-node spike/probe.mjs --url ws://127.0.0.1:32123/ws-<secret> --code ''
+node spike/probe.mjs --url ws://127.0.0.1:32123/ws-<secret>
+
+# real answer in the actual UI (headless Chromium) against the real channel
+node scripts/live-check.mjs --url ws://127.0.0.1:32123/ws-<secret> --prompt "Reply with a haiku about sockets."
 ```
+
+Live UI check on 2026-12-31 against `nullclaw 2026.5.29` on the device: paired in 1144 ms, the answer
+arrived in 6.0 s (`status=done`, 76 chars: "Two ports open wide, / a handshake across the wire — / words
+flow both ways now."). Screenshot: `docs/screenshots/live-desktop.png`.
 
 ## Envelope
 
