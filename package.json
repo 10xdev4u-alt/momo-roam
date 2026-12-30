@@ -1,0 +1,45 @@
+{
+  "name": "momo-roam",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Momo Roam — a Roam-like web UI for the Momo (NullClaw) agent harness",
+  "license": "MIT",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "spike:mock": "node spike/mock-webchannel-server.mjs",
+    "spike": "node spike/probe.mjs",
+    "smoke": "node scripts/smoke.mjs"
+  },
+  "dependencies": {
+    "@base-ui/react": "1.9.0",
+    "@earendil-works/design-tokens": "0.2.3",
+    "@earendil-works/elanor-code-themes": "0.1.1",
+    "@earendil-works/elanor-fonts": "0.3.0",
+    "@earendil-works/elanor-icons-react": "0.1.0",
+    "@earendil-works/elanor-markdown": "0.3.1",
+    "@earendil-works/elanor-react": "0.3.3",
+    "katex": "0.19.1",
+    "marked": "18.3.0",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "shiki": "4.4.3"
+  },
+  "devDependencies": {
+    "@testing-library/react": "16.3.3",
+    "@types/node": "24.10.1",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.4.0",
+    "jsdom": "31.3.0",
+    "playwright": "1.66.1",
+    "typescript": "5.9.3",
+    "vite": "8.4.6",
+    "vitest": "5.1.2",
+    "ws": "8.23.4"
+  }
+}
