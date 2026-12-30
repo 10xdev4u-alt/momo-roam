@@ -1,0 +1,150 @@
+# Momo WebChannel v1 — protocol notes (Phase 0 spike)
+
+Date: 2026-12-31. Sources: `spec/webchannel_v1.json` and `src/channels/web.zig` in the Momo checkout
+(`10xdev4u-alt/momo`, read-only — nothing there was modified), plus two probe runs:
+
+- **mock**: `spike/mock-webchannel-server.mjs` (speaks the subset of v1 Momo implements) → `SPIKE PASS`
+- **live**: `nullclaw 2026.5.29` gateway on `ws://127.0.0.1:32123/ws-<secret>`, `channels.web` from
+  `~/.nullclaw/config.json` (`message_auth_mode: "pairing"`, loopback) → `SPIKE PASS`
+
+Reproduce:
+
+```sh
+# terminal 1
+node spike/mock-webchannel-server.mjs --port 32199 --path /ws-mock --code 123456
+# terminal 2
+node spike/probe.mjs --url ws://127.0.0.1:32199/ws-mock --code 123456
+
+# against a real Momo web channel (loopback; the pairing code is ignored locally)
+node spike/probe.mjs --url ws://127.0.0.1:32123/ws-<secret> --code ''
+```
+
+## Envelope
+
+```json
+{ "v": 1, "type": "<event>", "session_id": "<id>", "agent_id": "?", "request_id": "?",
+  "payload": { }, "access_token": "?", "auth_token": "?" }
+```
+
+`v`, `type`, `session_id` are required; the socket's bound `session_id` wins over the field
+(`web.zig:1426-1438`). `request_id` is echoed where the server supports it: in `pairing_result`
+and in `error`, not on `assistant_chunk`/`assistant_final`.
+
+### Events Momo actually speaks (local transport)
+
+| Event | Direction | Wire shape observed |
+|---|---|---|
+| `pairing_request` | UI → core | `payload.pairing_code` |
+| `pairing_result` | core → UI | `payload: { ok, client_id, access_token, token_type: "Bearer", expires_in, set_cookie, e2e_required }` |
+| `user_message` | UI → core | `payload: { content, access_token }` (`sender_id` optional) |
+| `assistant_chunk` | core → UI | `payload.content` **delta**; the server also repeats it at top-level `content` (`web.zig:1354-1360`) |
+| `assistant_final` | core → UI | `payload.content` = whole final text (also top-level `content`) |
+| `error` | both | `payload: { code, message }`, `request_id` echoed |
+
+`tool_call`, `tool_result`, `approval_request`, `approval_response` are in the spec but never emitted
+or handled by `web.zig` (`handleInboundEvent` only branches on `pairing_request` and `user_message`,
+`web.zig:1440-1449`).
+
+## Findings
+
+### 1. Pairing on loopback ignores the pairing code
+
+`handleRelayPairingRequest` calls `guard.attemptPair(guard.pairingCode())` when the transport is
+local (`web.zig:901-905`), i.e. it pairs the socket with its own generated code regardless of
+`payload.pairing_code`. After a successful pair the guard rotates the code (`web.zig:908`), so every
+new socket can pair again without knowing the code.
+
+Observed live:
+
+```
+[probe-a] paired client=ui-e9fb275db6877ad7 token_type=Bearer expires_in=86400
+[probe-b] paired
+```
+
+The token is a JWT for `client_id` and is not bound to a session: one token can be reused on
+another session's socket, and `user_message` on a new session binds that session to the client
+(`web.zig` `upsertSessionBinding`). Relay (non-loopback) mode is the one that consumes the one-time
+code (`attemptPair(pairing_code)` at `web.zig:905`).
+
+**What Momo Roam does:** the pair screen takes the endpoint (`ws://host:port/<secret-path>`) and an
+optional pairing code. The JWT stays in memory only; the endpoint is kept in `localStorage`, so a
+reload re-pairs automatically on loopback and the user only types the code again in relay mode.
+
+### 2. `assistant_chunk` is a delta
+
+`streaming.zig:36-40` maps provider deltas to `Event{stage: .chunk, text: delta}` and `web.zig:1319`
+emits them as `assistant_chunk`; the final stage is the full text (`web.zig:1365-1378`).
+
+Mock probe:
+
+```
+[probe-a] chunks=14 sum=432 final=432 delta==final: true
+```
+
+Live probe:
+
+```
+[probe-a] chunks=3  sum=109 final=109 delta==final: true
+```
+
+**What Momo Roam does:** append each chunk to the open answer row; on `assistant_final` replace the
+row's text with the final text and clear `streaming`.
+
+### 3. A final can arrive with zero chunks
+
+The live gateway answered two follow-up questions with an `assistant_final` only (50 and 83 chars,
+no `assistant_chunk`). A client that only creates an answer row on the first chunk loses the answer.
+
+**What Momo Roam does:** `finalize` creates the answer row if none is open, and keeps the streamed
+text if a final ever arrives empty.
+
+### 4. One socket = one session
+
+`?session_id=` at upgrade sets the bound id (default `"default"`, `web.zig:1729`); outbound events
+are broadcast only to sockets bound to that session; inbound messages become
+`web:<account>:direct:<session_id>` (`web.zig:1567-1568`). The channel caps connections at 64.
+
+**What Momo Roam does:** one WebSocket per session id, opened lazily when a session is first used
+and kept while it is active. Two sessions streaming at once is two sockets:
+
+```
+[concurrency] interleaved: A chunks=14 B chunks=14 B-events-during-A=14   (mock)
+```
+
+On the live gateway the two replies were both in flight from the client's side and landed 7.5 s
+apart (the model backend is the bottleneck, not the channel).
+
+### 5. `/stop` cancels through the chat command
+
+The channel has no cancel event; `/stop` and `/abort` are control-plane commands
+(`control_plane.zig:137`, `isStopLikeCommand`) sent as ordinary `user_message` text.
+
+Mock probe:
+
+```
+[stop] sent /stop after 164 ms
+[stop] chunks before stop=3, after=0, late=0, final=true (126 chars)
+```
+
+The mock aborts the stream and sends `assistant_final` with the partial text. On the live gateway
+`/stop` sent 722 ms into a long answer produced no further chunks and no final within the 3 s grace
+window — the run was aborted.
+
+**What Momo Roam does:** the Stop button sends `/stop` as a `user_message` on that session's socket
+and marks the open answer as stopped: it settles on `assistant_final` if one arrives, otherwise the
+UI marks it cancelled after a 1.5 s grace.
+
+### 6. Error events
+
+`error { code, message, request_id? }` — codes seen in `web.zig`: `unauthorized` (missing/invalid
+token), `invalid_payload` (`content` required), `pairing_invalid_code`, `pairing_code_expired`.
+Request-scoped errors echo `request_id`; when one matches an optimistically added user row, the UI
+marks that row failed and offers Retry.
+
+## What the protocol does not give the UI (Phase 1 status)
+
+- No session list, no history replay, no rename — sessions and titles are **local only**
+  (`localStorage`), messages are ephemeral.
+- No model/agent list — model switching stays a slash command for now.
+- No tool calls, approvals, or idle/streaming status — the UI infers streaming from chunks and the
+  pending/final exchange.
