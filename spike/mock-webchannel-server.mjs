@@ -7,9 +7,14 @@
 //
 // Usage:
 //   node spike/mock-webchannel-server.mjs [--port 32123] [--path /ws-mock]
-//        [--code 123456] [--local] [--chunk-ms 45] [--chunks 14] [--quiet]
-//   --local  simulates Momo's local loopback transport: pairing_request succeeds
-//            without checking the pairing_code (web.zig handleRelayPairingRequest).
+//        [--code 123456] [--strict-code] [--chunk-ms 45] [--chunks 14] [--quiet]
+//   Like Momo's local loopback transport, pairing_request succeeds without
+//   checking the pairing_code (web.zig handleRelayPairingRequest) unless
+//   --strict-code is passed.
+//
+//   Message triggers (for the UI smoke test):
+//     /fail…  refuse the first send, answer the retry
+//     /slow…  stream 20 chunks at 180 ms each so Stop has time to act
 import { createServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { WebSocketServer } from 'ws';
@@ -19,7 +24,7 @@ function parseArgs(argv) {
     port: 32123,
     path: '/ws-mock',
     code: '123456',
-    local: false,
+    strictCode: false,
     chunkMs: 45,
     chunks: 14,
     quiet: false,
@@ -29,7 +34,7 @@ function parseArgs(argv) {
     if (a === '--port') args.port = Number(argv[++i]);
     else if (a === '--path') args.path = argv[++i];
     else if (a === '--code') args.code = String(argv[++i]);
-    else if (a === '--local') args.local = true;
+    else if (a === '--strict-code') args.strictCode = true;
     else if (a === '--chunk-ms') args.chunkMs = Number(argv[++i]);
     else if (a === '--chunks') args.chunks = Number(argv[++i]);
     else if (a === '--quiet') args.quiet = true;
@@ -50,6 +55,7 @@ export function startMockServer(overrides = {}) {
 
   const wss = new WebSocketServer({ noServer: true });
   const issuedTokens = new Set();
+  const failedOnce = new Set();
   // session_id -> Set<{ ws, stream }>
   const sockets = new Map();
 
@@ -111,7 +117,9 @@ export function startMockServer(overrides = {}) {
     const requestId = typeof env.request_id === 'string' ? env.request_id : undefined;
 
     if (env.type === 'pairing_request') {
-      if (!args.local && String(payload.pairing_code ?? '') !== args.code) {
+      // Mimics Momo's local loopback transport: the server pairs with its own
+      // code and ignores payload.pairing_code unless --strict-code is set.
+      if (args.strictCode && String(payload.pairing_code ?? '') !== args.code) {
         sendError(conn, 'pairing_invalid_code', 'pairing code is invalid', requestId);
         return;
       }
@@ -170,11 +178,17 @@ export function startMockServer(overrides = {}) {
     }
 
     if (content.startsWith('/fail')) {
-      sendError(conn, 'mock_failure', 'mock refusal for testing retry', requestId);
-      return;
+      const key = `${conn.sessionId}:${content}`;
+      if (!failedOnce.has(key)) {
+        failedOnce.add(key);
+        sendError(conn, 'mock_failure', 'mock refusal for testing retry', requestId);
+        return;
+      }
     }
 
-    startStream(conn, content, requestId);
+    // `/slow` streams 20 chunks at 180 ms so the UI Stop button has time to act.
+    const slow = content.startsWith('/slow');
+    startStream(conn, content, requestId, slow ? { chunkMs: 180, chunks: 20 } : undefined);
   }
 
   function sendFinal(conn, text, partial) {
@@ -217,16 +231,18 @@ export function startMockServer(overrides = {}) {
     ].join('\n');
   }
 
-  function startStream(conn, content, requestId) {
+  function startStream(conn, content, requestId, timing) {
     if (conn.stream) {
       clearTimeout(conn.stream.timer);
       conn.stream = null;
     }
+    const chunkMs = timing?.chunkMs ?? args.chunkMs;
+    const targetChunks = timing?.chunks ?? args.chunks;
     const full = buildAnswer(content);
     // Split into word-ish deltas so streaming is visible and multi-chunk.
     const pieces = [];
     const words = full.split(/(\s+)/);
-    const perPiece = Math.max(1, Math.ceil(words.length / args.chunks));
+    const perPiece = Math.max(1, Math.ceil(words.length / targetChunks));
     for (let i = 0; i < words.length; i += perPiece) {
       pieces.push(words.slice(i, i + perPiece).join(''));
     }
@@ -253,16 +269,16 @@ export function startMockServer(overrides = {}) {
         payload: { content: delta },
         content: delta,
       });
-      stream.timer = setTimeout(tick, args.chunkMs);
+      stream.timer = setTimeout(tick, chunkMs);
     };
-    stream.timer = setTimeout(tick, args.chunkMs);
+    stream.timer = setTimeout(tick, chunkMs);
   }
 
   return new Promise((resolve) => {
     server.listen(args.port, '127.0.0.1', () => {
       const address = server.address();
       const actualPort = typeof address === 'object' && address ? address.port : args.port;
-      log(`[mock] WebChannel v1 mock listening on ws://127.0.0.1:${actualPort}${args.path} (pairing_code=${args.local ? 'ignored' : args.code})`);
+      log(`[mock] WebChannel v1 mock listening on ws://127.0.0.1:${actualPort}${args.path} (pairing_code=${args.strictCode ? args.code : 'ignored, local mode'})`);
       resolve({
         server,
         wss,
