@@ -28,6 +28,13 @@ export interface ErrorPayload {
   message: string;
 }
 
+/** `payload.e2e` on the wire (web.zig E2E_ALG): base64url nonce + ciphertext. */
+export interface E2ePayload {
+  alg: string;
+  nonce: string;
+  ciphertext: string;
+}
+
 /** Parse one text frame; returns null for anything that is not a v1 envelope. */
 export function parseEnvelope(raw: unknown): Envelope | null {
   if (typeof raw !== 'string') return null;
@@ -68,23 +75,68 @@ export function pairingResultOf(env: Envelope): PairingResultPayload {
   return payloadOf(env) as PairingResultPayload;
 }
 
-export function makePairingRequest(sessionId: string, pairingCode: string, requestId: string): Envelope {
+export function makePairingRequest(
+  sessionId: string,
+  pairingCode: string,
+  requestId: string,
+  clientPub?: string,
+): Envelope {
   return {
     v: PROTOCOL_VERSION,
     type: 'pairing_request',
     session_id: sessionId,
     request_id: requestId,
-    payload: { pairing_code: pairingCode },
+    payload: clientPub ? { pairing_code: pairingCode, client_pub: clientPub } : { pairing_code: pairingCode },
   };
 }
 
-export function makeUserMessage(sessionId: string, accessToken: string, content: string, requestId: string): Envelope {
+export function makeUserMessage(
+  sessionId: string,
+  accessToken: string,
+  content: string,
+  requestId: string,
+  e2e?: E2ePayload,
+): Envelope {
   return {
     v: PROTOCOL_VERSION,
     type: 'user_message',
     session_id: sessionId,
     request_id: requestId,
-    payload: { content, access_token: accessToken },
+    payload: e2e ? { access_token: accessToken, e2e } : { content, access_token: accessToken },
+  };
+}
+
+/** Reply to an `approval_request`. The spec names the reply `approval_response`. */
+export function makeApprovalResponse(
+  sessionId: string,
+  accessToken: string | null,
+  approved: boolean,
+  requestId: string,
+  reason?: string,
+): Envelope {
+  return {
+    v: PROTOCOL_VERSION,
+    type: 'approval_response',
+    session_id: sessionId,
+    request_id: requestId,
+    payload: {
+      approved,
+      ...(reason ? { reason } : {}),
+      ...(accessToken ? { access_token: accessToken } : {}),
+    },
+  };
+}
+
+/** Read `payload.e2e` if the frame carries an encrypted payload. */
+export function e2eOf(payload: Record<string, unknown>): E2ePayload | null {
+  const raw = payload.e2e;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.nonce !== 'string' || typeof obj.ciphertext !== 'string') return null;
+  return {
+    alg: typeof obj.alg === 'string' ? obj.alg : 'x25519-chacha20poly1305-v1',
+    nonce: obj.nonce,
+    ciphertext: obj.ciphertext,
   };
 }
 

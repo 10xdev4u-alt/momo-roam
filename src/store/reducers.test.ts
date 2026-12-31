@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { reducer, type Action } from './reducers';
-import { createInitialState, type AnswerRow, type AppState, type UserRow } from './types';
+import { createInitialState, type AnswerRow, type AppState, type Row, type UserRow } from './types';
 import { deserialize, serialize } from './persistence';
 
 const T0 = 1_700_000_000_000;
+
+function rowText(row: Row): string | undefined {
+  return row.kind === 'user' || row.kind === 'answer' ? row.text : undefined;
+}
 
 function base(): AppState {
   let state = createInitialState();
@@ -365,7 +369,7 @@ describe('history shim state', () => {
     expect(loaded.historyStatus).toBe('ready');
     expect(loaded.title).toBe('One sentence: what model are you running on?');
     expect(loaded.rows.map((row) => row.kind)).toEqual(['user', 'answer']);
-    expect(loaded.rows.map((row) => row.text)).toEqual([
+    expect(loaded.rows.map((row) => rowText(row))).toEqual([
       'One sentence: what model are you running on?',
       'Solar Mini 4.5.',
     ]);
@@ -445,7 +449,7 @@ describe('history shim state', () => {
     expect(restored!.sessions['s-abc'].origin).toBe('history');
     expect(restored!.sessions['s-abc'].harnessSessionId).toBe('agent:main:web:direct:s-abc');
     expect(restored!.sessions['s-abc'].historyStatus).toBe('ready');
-    expect(restored!.sessions['s-abc'].rows.map((row) => row.text)).toEqual([
+    expect(restored!.sessions['s-abc'].rows.map((row) => rowText(row))).toEqual([
       'Replayed question',
       'Replayed answer',
     ]);

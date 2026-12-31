@@ -18,3 +18,12 @@ createRoot(container).render(
     <App />
   </StrictMode>,
 );
+
+// Shell-only service worker in production builds (expects dist/sw.js emitted by vite.config.ts).
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => {
+      /* offline shell is optional; the app still runs */
+    });
+  });
+}

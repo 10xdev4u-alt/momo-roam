@@ -3,6 +3,7 @@ import {
   type AppState,
   type Row,
   type SessionState,
+  type ShortcutMap,
   type ThemePref,
 } from './types';
 
@@ -26,15 +27,21 @@ export interface PersistedState {
   theme: ThemePref;
   drafts: Record<string, string>;
   shimUrl?: string;
+  e2e?: boolean;
+  shortcuts?: ShortcutMap;
 }
 
 function persistedRows(session: SessionState): Row[] | undefined {
   if (session.origin !== 'history' || session.rows.length === 0) return undefined;
-  return session.rows.map((row) =>
-    row.kind === 'user'
-      ? { ...row, status: row.status === 'failed' ? 'failed' : 'sent' }
-      : { ...row, status: row.status === 'streaming' ? 'done' : row.status },
-  );
+  const rows: Row[] = [];
+  for (const row of session.rows) {
+    if (row.kind === 'user') {
+      rows.push({ ...row, status: row.status === 'failed' ? 'failed' : 'sent' });
+    } else if (row.kind === 'answer') {
+      rows.push({ ...row, status: row.status === 'streaming' ? 'done' : row.status });
+    }
+  }
+  return rows;
 }
 
 /**
@@ -68,6 +75,8 @@ export function serialize(state: AppState): PersistedState {
     theme: state.theme,
     drafts: state.drafts,
     shimUrl: state.shimUrl || undefined,
+    e2e: state.e2e || undefined,
+    shortcuts: Object.keys(state.shortcuts).length > 0 ? state.shortcuts : undefined,
   };
 }
 
@@ -129,6 +138,7 @@ export function deserialize(raw: unknown): AppState | null {
         streaming: false,
         stopping: false,
         connection: 'idle',
+        e2e: 'off',
         origin,
         harnessSessionId: typeof s.harnessSessionId === 'string' ? s.harnessSessionId : undefined,
         historyStatus: origin === 'history' ? (rows.length > 0 ? 'ready' : 'idle') : 'idle',
@@ -146,6 +156,12 @@ export function deserialize(raw: unknown): AppState | null {
       if (sessions[id] && typeof text === 'string') drafts[id] = text;
     }
   }
+  const shortcuts: ShortcutMap = {};
+  if (obj.shortcuts && typeof obj.shortcuts === 'object') {
+    for (const [id, binding] of Object.entries(obj.shortcuts as Record<string, unknown>)) {
+      if (typeof binding === 'string' && binding.length > 0 && binding.length <= 40) shortcuts[id] = binding;
+    }
+  }
   return {
     endpoint,
     endpointValidated: endpoint.length > 0,
@@ -160,5 +176,7 @@ export function deserialize(raw: unknown): AppState | null {
     shimStatus: shimUrl ? 'loading' : 'off',
     serverSessions: [],
     models: null,
+    e2e: obj.e2e === true,
+    shortcuts,
   };
 }

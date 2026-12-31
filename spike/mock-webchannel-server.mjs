@@ -1,23 +1,73 @@
 #!/usr/bin/env node
-// Mock WebChannel v1 server for the Momo Roam Phase 0 spike and the UI smoke test.
+// Mock WebChannel v1 server for the Momo Roam spike, unit tests and smoke test.
 //
 // Speaks the subset of `spec/webchannel_v1.json` that Momo's `src/channels/web.zig`
-// actually implements today: pairing_request -> pairing_result, user_message ->
-// assistant_chunk* + assistant_final, error. One socket = one bound session_id.
+// actually implements today (pairing_request -> pairing_result, user_message ->
+// assistant_chunk* + assistant_final, error), plus the spec events the Phase 3 UI
+// renders when a harness sends them (tool_call, tool_result, approval_request,
+// approval_response) and the additive thinking/usage events. It also implements the
+// `client_pub` E2E handshake exactly like web.zig (X25519 + ChaCha20-Poly1305).
 //
 // Usage:
 //   node spike/mock-webchannel-server.mjs [--port 32123] [--path /ws-mock]
 //        [--code 123456] [--strict-code] [--chunk-ms 45] [--chunks 14] [--quiet]
-//   Like Momo's local loopback transport, pairing_request succeeds without
-//   checking the pairing_code (web.zig handleRelayPairingRequest) unless
-//   --strict-code is passed.
 //
 //   Message triggers (for the UI smoke test):
-//     /fail…  refuse the first send, answer the retry
-//     /slow…  stream 20 chunks at 180 ms each so Stop has time to act
+//     /fail…    refuse the first send, answer the retry
+//     /slow…    stream 20 chunks at 180 ms each so Stop has time to act
+//     /tools…   emit thinking, tool_call/tool_result pairs (shell + edit diff) and usage
+//     /approve… emit approval_request and continue once approval_response arrives
 import { createServer } from 'node:http';
-import { randomBytes } from 'node:crypto';
+import {
+  createCipheriv,
+  createDecipheriv,
+  createHash,
+  createPublicKey,
+  diffieHellman,
+  generateKeyPairSync,
+  randomBytes,
+} from 'node:crypto';
 import { WebSocketServer } from 'ws';
+
+const X25519_SPKI_PREFIX = Buffer.from('302a300506032b656e032100', 'hex');
+
+function b64url(buffer) {
+  return buffer.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function unb64url(text) {
+  return Buffer.from(text.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+}
+
+/** Mirrors web.zig deriveE2eSession: key = SHA-256("webchannel-e2e-v1" || X25519(agent, client)). */
+function deriveServerE2eKey(clientPubB64) {
+  const raw = unb64url(clientPubB64);
+  if (raw.length !== 32) return null;
+  const { publicKey, privateKey } = generateKeyPairSync('x25519');
+  const imported = createPublicKey({
+    key: Buffer.concat([X25519_SPKI_PREFIX, raw]),
+    format: 'der',
+    type: 'spki',
+  });
+  const shared = diffieHellman({ privateKey, publicKey: imported });
+  const key = createHash('sha256').update('webchannel-e2e-v1').update(shared).digest();
+  const der = publicKey.export({ format: 'der', type: 'spki' });
+  return { key, agentPub: b64url(der.subarray(der.length - 32)) };
+}
+
+function encryptPayload(key, plaintext) {
+  const nonce = randomBytes(12);
+  const cipher = createCipheriv('chacha20-poly1305', key, nonce, { authTagLength: 16 });
+  const ciphertext = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final(), cipher.getAuthTag()]);
+  return { alg: 'x25519-chacha20poly1305-v1', nonce: b64url(nonce), ciphertext: b64url(ciphertext) };
+}
+
+function decryptPayload(key, payload) {
+  const data = unb64url(payload.ciphertext);
+  const decipher = createDecipheriv('chacha20-poly1305', key, unb64url(payload.nonce), { authTagLength: 16 });
+  decipher.setAuthTag(data.subarray(data.length - 16));
+  return Buffer.concat([decipher.update(data.subarray(0, data.length - 16)), decipher.final()]).toString('utf8');
+}
 
 function parseArgs(argv) {
   const args = {
@@ -56,6 +106,7 @@ export function startMockServer(overrides = {}) {
   const wss = new WebSocketServer({ noServer: true });
   const issuedTokens = new Set();
   const failedOnce = new Set();
+  const approvals = [];
   // session_id -> Set<{ ws, stream }>
   const sockets = new Map();
 
@@ -73,6 +124,8 @@ export function startMockServer(overrides = {}) {
         sessionId,
         paired: false,
         clientId: null,
+        e2eKey: null,
+        pendingApproval: null,
         stream: null, // { timer, text, stop }
       };
       if (!sockets.has(sessionId)) sockets.set(sessionId, new Set());
@@ -101,6 +154,23 @@ export function startMockServer(overrides = {}) {
     conn.ws.send(JSON.stringify(envelope));
   }
 
+  /** Send an event whose `content` (when present) is encrypted if the socket negotiated E2E. */
+  function sendEvent(conn, type, payload, extra = {}) {
+    let outbound = payload;
+    if (conn.e2eKey && typeof payload.content === 'string') {
+      const plain = JSON.stringify({ content: payload.content });
+      const e2e = encryptPayload(conn.e2eKey, plain);
+      const rest = { ...payload };
+      delete rest.content;
+      outbound = { e2e, ...rest };
+      send(conn, { v: 1, type, session_id: conn.sessionId, agent_id: 'mock', payload: outbound, ...extra });
+      return;
+    }
+    const envelope = { v: 1, type, session_id: conn.sessionId, agent_id: 'mock', payload: outbound, ...extra };
+    if (typeof payload.content === 'string') envelope.content = payload.content;
+    send(conn, envelope);
+  }
+
   function sendError(conn, code, message, requestId) {
     send(conn, {
       v: 1,
@@ -123,6 +193,16 @@ export function startMockServer(overrides = {}) {
         sendError(conn, 'pairing_invalid_code', 'pairing code is invalid', requestId);
         return;
       }
+      let e2e = null;
+      if (typeof payload.client_pub === 'string') {
+        const derived = deriveServerE2eKey(payload.client_pub);
+        if (!derived) {
+          sendError(conn, 'pairing_invalid_client_pub', 'client_pub must be base64url X25519 public key', requestId);
+          return;
+        }
+        conn.e2eKey = derived.key;
+        e2e = { alg: 'x25519-chacha20poly1305-v1', agent_pub: derived.agentPub };
+      }
       const token = `mock-jwt-${randomBytes(12).toString('base64url')}`;
       issuedTokens.add(token);
       conn.paired = true;
@@ -141,9 +221,32 @@ export function startMockServer(overrides = {}) {
           expires_in: 3600,
           set_cookie: `nullclaw_ui_token=${token}; Path=/; HttpOnly; SameSite=Lax`,
           e2e_required: false,
+          ...(e2e ? { e2e } : {}),
         },
       });
-      log(`[mock] paired session=${conn.sessionId}`);
+      log(`[mock] paired session=${conn.sessionId}${e2e ? ' e2e' : ''}`);
+      return;
+    }
+
+    if (env.type === 'approval_response') {
+      const pending = conn.pendingApproval;
+      if (!pending) {
+        log(`[mock] approval_response with nothing pending session=${conn.sessionId}`);
+        return;
+      }
+      conn.pendingApproval = null;
+      const approved = Boolean(payload.approved);
+      approvals.push({ sessionId: conn.sessionId, approved });
+      sendEvent(conn, 'tool_call', { id: 'call-approve', name: 'shell', arguments: { command: 'rm -rf build' } });
+      sendEvent(
+        conn,
+        'tool_result',
+        approved
+          ? { id: 'call-approve', name: 'shell', ok: true, result: 'removed build/', duration_ms: 32 }
+          : { id: 'call-approve', name: 'shell', ok: false, error: 'denied by the person', duration_ms: 1 },
+      );
+      log(`[mock] approval_response approved=${approved} session=${conn.sessionId}`);
+      startStream(conn, `${pending.content} ${approved ? 'APPROVED' : 'DENIED'}`, pending.requestId);
       return;
     }
 
@@ -157,7 +260,18 @@ export function startMockServer(overrides = {}) {
       sendError(conn, 'unauthorized', 'access_token is invalid or missing', requestId);
       return;
     }
-    const content = payload.content ?? env.content;
+
+    let content = payload.content ?? env.content;
+    if (payload.e2e && conn.e2eKey) {
+      try {
+        const plain = decryptPayload(conn.e2eKey, payload.e2e);
+        const parsed = JSON.parse(plain);
+        content = typeof parsed.content === 'string' ? parsed.content : '';
+      } catch {
+        sendError(conn, 'e2e_decrypt_failed', 'failed to decrypt payload', requestId);
+        return;
+      }
+    }
     if (typeof content !== 'string' || content.length === 0) {
       sendError(conn, 'invalid_payload', 'content is required', requestId);
       return;
@@ -186,21 +300,61 @@ export function startMockServer(overrides = {}) {
       }
     }
 
+    if (content.startsWith('/approve')) {
+      conn.pendingApproval = { content, requestId };
+      sendEvent(conn, 'tool_call', { id: 'call-approve', name: 'shell', arguments: { command: 'rm -rf build' } });
+      sendEvent(conn, 'approval_request', {
+        id: 'approval-1',
+        action: 'shell: rm -rf build',
+        reason: 'cleaning the build directory before a rebuild',
+      });
+      log(`[mock] approval_request session=${conn.sessionId}`);
+      return;
+    }
+
+    if (content.startsWith('/tools')) {
+      // Scripted activity: thinking, two tool calls (one is an edit with a diff), then
+      // an answer with token figures. Only emitted for this trigger — the real harness
+      // decides when to send these events.
+      sendEvent(conn, 'assistant_thinking', { content: 'The build is failing on the port constant. ' });
+      sendEvent(conn, 'assistant_thinking', { content: 'Check the test output, then patch it.' });
+      sendEvent(conn, 'tool_call', { id: 'call-1', name: 'shell', arguments: { command: 'zig build test' } });
+      sendEvent(conn, 'tool_result', {
+        id: 'call-1',
+        name: 'shell',
+        ok: true,
+        result: '3 tests passed, 1 failed: server binds the wrong port',
+        duration_ms: 1840,
+      });
+      sendEvent(conn, 'tool_call', {
+        id: 'call-2',
+        name: 'edit',
+        arguments: {
+          path: 'src/server.ts',
+          old_string: 'export const port = 3000;\nexport const host = "127.0.0.1";',
+          new_string: 'export const port = 32123;\nexport const host = "127.0.0.1";',
+        },
+      });
+      sendEvent(conn, 'tool_result', {
+        id: 'call-2',
+        name: 'edit',
+        ok: true,
+        result: 'updated src/server.ts (+1 −1)',
+        duration_ms: 24,
+      });
+      startStream(conn, content, requestId, {
+        usage: { prompt_tokens: 1240, completion_tokens: 168, total_tokens: 1408, cost_usd: 0.00042 },
+      });
+      return;
+    }
+
     // `/slow` streams 20 chunks at 180 ms so the UI Stop button has time to act.
     const slow = content.startsWith('/slow');
     startStream(conn, content, requestId, slow ? { chunkMs: 180, chunks: 20 } : undefined);
   }
 
-  function sendFinal(conn, text, partial) {
-    send(conn, {
-      v: 1,
-      type: 'assistant_final',
-      session_id: conn.sessionId,
-      agent_id: 'mock',
-      payload: { content: text },
-      content: text,
-      ...(partial ? { mock_partial: true } : {}),
-    });
+  function sendFinal(conn, text, partial, usage) {
+    sendEvent(conn, 'assistant_final', { content: text, ...(usage ? { usage } : {}) }, partial ? { mock_partial: true } : {});
   }
 
   function buildAnswer(content) {
@@ -254,21 +408,14 @@ export function startMockServer(overrides = {}) {
       if (conn.stream !== stream || stream.stopped) return;
       if (stream.index >= stream.pieces.length) {
         conn.stream = null;
-        sendFinal(conn, stream.text, false);
+        sendFinal(conn, stream.text, false, timing?.usage);
         log(`[mock] final session=${conn.sessionId} chunks=${stream.sentChunks} chars=${stream.text.length}`);
         return;
       }
       const delta = stream.pieces[stream.index++];
       stream.text += delta;
       stream.sentChunks += 1;
-      send(conn, {
-        v: 1,
-        type: 'assistant_chunk',
-        session_id: conn.sessionId,
-        agent_id: 'mock',
-        payload: { content: delta },
-        content: delta,
-      });
+      sendEvent(conn, 'assistant_chunk', { content: delta });
       stream.timer = setTimeout(tick, chunkMs);
     };
     stream.timer = setTimeout(tick, chunkMs);
@@ -296,7 +443,7 @@ export function startMockServer(overrides = {}) {
             wss.close();
             server.close(() => done());
           }),
-        stats: () => ({ sessions: [...sockets.keys()], tokens: issuedTokens.size }),
+        stats: () => ({ sessions: [...sockets.keys()], tokens: issuedTokens.size, approvals: [...approvals] }),
       });
     });
   });

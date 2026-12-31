@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { store, useAppState } from '../store/store';
 import { createNewSession } from '../lib/actions';
 import { openServerSession, refreshShimData } from '../lib/history';
-import { toggledTheme } from '../lib/theme';
+import { isMacPlatform, toggledTheme } from '../lib/theme';
+import { effectiveShortcuts, formatBinding } from '../lib/shortcuts';
 
 interface Command {
   id: string;
@@ -23,6 +24,9 @@ export function CommandPalette() {
   const theme = useAppState((s) => s.theme);
   const shimUrl = useAppState((s) => s.shimUrl);
   const serverSessions = useAppState((s) => s.serverSessions);
+  const shortcuts = useAppState((s) => s.shortcuts);
+  const bindings = effectiveShortcuts(shortcuts);
+  const mac = isMacPlatform();
   const [query, setQuery] = useState('');
   const [index, setIndex] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
@@ -57,7 +61,7 @@ export function CommandPalette() {
         id: 'new-session',
         group: 'Session',
         label: 'New session',
-        hint: 'creates a fresh socket',
+        hint: formatBinding(bindings['new-session'], mac),
         run: () => {
           createNewSession();
         },
@@ -95,7 +99,7 @@ export function CommandPalette() {
         id: 'toggle-theme',
         group: 'Appearance',
         label: 'Toggle theme',
-        hint: theme,
+        hint: formatBinding(bindings['toggle-theme'], mac),
         run: () => {
           store.dispatch({ type: 'theme/set', theme: toggledTheme(store.getState().theme) });
         },
@@ -104,10 +108,11 @@ export function CommandPalette() {
         id: 'settings',
         group: 'Appearance',
         label: 'Open settings',
+        hint: formatBinding(bindings['settings'], mac),
         run: () => store.dispatch({ type: 'overlay/set', overlay: 'settings' }),
       },
     ];
-  }, [sessionOrder, sessions, activeId, theme, shimUrl, serverSessions]);
+  }, [sessionOrder, sessions, activeId, theme, shimUrl, serverSessions, bindings, mac]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

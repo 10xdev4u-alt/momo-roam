@@ -1,7 +1,10 @@
 import {
   DEFAULT_TITLE,
   type AnswerRow,
+  type Attachment,
   type AppState,
+  type ApprovalRow,
+  type ApprovalStatus,
   type ConnectionPhase,
   type HistoryMessage,
   type ModelsSummary,
@@ -10,7 +13,10 @@ import {
   type ServerSessionInfo,
   type SessionState,
   type ShimStatus,
+  type ThinkingRow,
   type ThemePref,
+  type ToolRow,
+  type UsageInfo,
   type UserRow,
   createSession,
 } from './types';
@@ -24,17 +30,60 @@ export type Action =
   | { type: 'session/select'; id: string }
   | { type: 'session/delete'; id: string }
   | { type: 'session/connection'; sessionId: string; connection: ConnectionPhase; error?: string }
+  | { type: 'session/e2e'; sessionId: string; state: 'off' | 'on' | 'unsupported' }
   | { type: 'session/draft'; sessionId: string; text: string }
-  | { type: 'message/send'; sessionId: string; text: string; requestId: string; rowId: string; now: number }
+  | {
+      type: 'message/send';
+      sessionId: string;
+      text: string;
+      requestId: string;
+      rowId: string;
+      now: number;
+      content?: string;
+      attachments?: Attachment[];
+    }
   | { type: 'message/retry'; sessionId: string; rowId: string; requestId: string; now: number }
   | { type: 'message/chunk'; sessionId: string; delta: string; now: number }
-  | { type: 'message/final'; sessionId: string; text: string; now: number }
+  | { type: 'message/final'; sessionId: string; text: string; usage?: UsageInfo; now: number }
   | { type: 'message/refused'; sessionId: string; requestId?: string; error: string; now: number }
   | { type: 'message/interrupted'; sessionId: string; error: string; now: number }
   | { type: 'message/stopSent'; sessionId: string; now: number }
   | { type: 'message/stopSettled'; sessionId: string; now: number }
+  | { type: 'message/thinking'; sessionId: string; delta: string; now: number }
+  | {
+      type: 'message/tool-call';
+      sessionId: string;
+      callId?: string;
+      name: string;
+      args: Record<string, unknown>;
+      now: number;
+    }
+  | {
+      type: 'message/tool-result';
+      sessionId: string;
+      callId?: string;
+      name?: string;
+      ok: boolean;
+      result?: unknown;
+      error?: string;
+      durationMs?: number;
+      now: number;
+    }
+  | {
+      type: 'message/approval-request';
+      sessionId: string;
+      approvalId?: string;
+      action: string;
+      reason?: string;
+      now: number;
+    }
+  | { type: 'message/approval-status'; sessionId: string; rowId: string; status: ApprovalStatus; error?: string }
+  | { type: 'message/usage'; sessionId: string; usage: UsageInfo; now: number }
   | { type: 'overlay/set'; overlay: Overlay }
   | { type: 'theme/set'; theme: ThemePref }
+  | { type: 'e2e/set'; enabled: boolean }
+  | { type: 'shortcut/set'; id: string; binding: string }
+  | { type: 'shortcuts/reset' }
   | { type: 'shim/url-set'; url: string }
   | { type: 'shim/status'; status: ShimStatus; error?: string }
   | { type: 'shim/sessions'; sessions: ServerSessionInfo[] }
@@ -56,12 +105,25 @@ function patchSession(state: AppState, id: string, patch: (session: SessionState
   return { ...state, sessions: { ...state.sessions, [id]: patch(session) } };
 }
 
+/** The answer currently being written, even when tool/thinking rows follow it. */
 function findOpenAnswer(rows: Row[]): AnswerRow | undefined {
   for (let i = rows.length - 1; i >= 0; i--) {
     const row = rows[i];
     if (row.kind === 'answer') return row.status === 'streaming' ? row : undefined;
   }
   return undefined;
+}
+
+function closeThinking(rows: Row[]): Row[] {
+  let changed = false;
+  const next = rows.map((row) => {
+    if (row.kind === 'thinking' && row.status === 'streaming') {
+      changed = true;
+      return { ...row, status: 'done' as const };
+    }
+    return row;
+  });
+  return changed ? next : rows;
 }
 
 function markPendingSent(session: SessionState, rows: Row[]): Row[] {
@@ -75,6 +137,26 @@ function markPendingSent(session: SessionState, rows: Row[]): Row[] {
 
 function nextAnswerId(session: SessionState): string {
   return `${session.id}-a${session.rows.length}`;
+}
+
+function sumOptional(a: number | undefined, b: number | undefined): number | undefined {
+  if (a === undefined && b === undefined) return undefined;
+  return (a ?? 0) + (b ?? 0);
+}
+
+export function addUsage(base: UsageInfo | undefined, extra: UsageInfo): UsageInfo {
+  const merged: UsageInfo = {
+    promptTokens: sumOptional(base?.promptTokens, extra.promptTokens),
+    completionTokens: sumOptional(base?.completionTokens, extra.completionTokens),
+    totalTokens: sumOptional(base?.totalTokens, extra.totalTokens),
+    costUsd: sumOptional(base?.costUsd, extra.costUsd),
+  };
+  if (extra.totalTokens === undefined) {
+    const prompt = merged.promptTokens;
+    const completion = merged.completionTokens;
+    if (prompt !== undefined || completion !== undefined) merged.totalTokens = (prompt ?? 0) + (completion ?? 0);
+  }
+  return merged;
 }
 
 function applyChunk(session: SessionState, delta: string, now: number): SessionState {
@@ -92,11 +174,132 @@ function applyChunk(session: SessionState, delta: string, now: number): SessionS
     };
     rows = [...session.rows, answer];
   }
+  rows = closeThinking(rows);
   rows = markPendingSent(session, rows);
   return { ...session, rows, streaming: true, updatedAt: now };
 }
 
-function applyFinal(session: SessionState, text: string, now: number): SessionState {
+function applyThinking(session: SessionState, delta: string, now: number): SessionState {
+  const rows = [...session.rows];
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i];
+    if (row.kind === 'thinking' || row.kind === 'answer' || row.kind === 'tool') {
+      if (row.kind === 'thinking' && row.status === 'streaming') {
+        rows[i] = { ...row, text: row.text + delta };
+        return { ...session, rows, streaming: true, updatedAt: now };
+      }
+      break;
+    }
+  }
+  const thinking: ThinkingRow = {
+    id: `${session.id}-t${session.rows.length}`,
+    kind: 'thinking',
+    text: delta,
+    status: 'streaming',
+    createdAt: now,
+  };
+  rows.push(thinking);
+  return { ...session, rows, streaming: true, updatedAt: now };
+}
+
+function applyToolCall(
+  session: SessionState,
+  call: { callId?: string; name: string; args: Record<string, unknown> },
+  now: number,
+): SessionState {
+  const tool: ToolRow = {
+    id: `${session.id}-c${session.rows.length}`,
+    kind: 'tool',
+    toolCallId: call.callId,
+    name: call.name,
+    arguments: call.args,
+    status: 'running',
+    createdAt: now,
+  };
+  const rows = markPendingSent(session, [...closeThinking(session.rows), tool]);
+  return { ...session, rows, streaming: true, updatedAt: now };
+}
+
+function applyToolResult(
+  session: SessionState,
+  result: { callId?: string; name?: string; ok: boolean; result?: unknown; error?: string; durationMs?: number },
+  now: number,
+): SessionState {
+  const rows = [...session.rows];
+  let index = -1;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i];
+    if (row.kind !== 'tool') continue;
+    if (result.callId && row.toolCallId) {
+      if (row.toolCallId === result.callId) {
+        index = i;
+        break;
+      }
+      continue;
+    }
+    if (result.name && row.name !== result.name) continue;
+    if (row.status === 'running') {
+      index = i;
+      break;
+    }
+  }
+  if (index >= 0) {
+    const tool = rows[index] as ToolRow;
+    rows[index] = {
+      ...tool,
+      status: result.ok ? 'ok' : 'error',
+      result: result.result,
+      error: result.error,
+      durationMs: result.durationMs ?? tool.durationMs,
+    };
+  } else {
+    const tool: ToolRow = {
+      id: `${session.id}-c${session.rows.length}`,
+      kind: 'tool',
+      toolCallId: result.callId,
+      name: result.name ?? 'tool',
+      arguments: {},
+      status: result.ok ? 'ok' : 'error',
+      result: result.result,
+      error: result.error,
+      durationMs: result.durationMs,
+      createdAt: now,
+    };
+    rows.push(tool);
+  }
+  return { ...session, rows, updatedAt: now };
+}
+
+function applyApprovalRequest(
+  session: SessionState,
+  request: { approvalId?: string; action: string; reason?: string },
+  now: number,
+): SessionState {
+  const approval: ApprovalRow = {
+    id: `${session.id}-p${session.rows.length}`,
+    kind: 'approval',
+    approvalId: request.approvalId,
+    action: request.action,
+    reason: request.reason,
+    status: 'pending',
+    createdAt: now,
+  };
+  return { ...session, rows: [...closeThinking(session.rows), approval], updatedAt: now };
+}
+
+function applyUsage(session: SessionState, usage: UsageInfo, now: number): SessionState {
+  const rows = [...session.rows];
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i];
+    if (row.kind === 'answer') {
+      rows[i] = { ...row, usage: addUsage(row.usage, usage) };
+      break;
+    }
+  }
+  return { ...session, rows, usage: addUsage(session.usage, usage), updatedAt: now };
+}
+
+function applyFinal(session: SessionState, text: string, usage: UsageInfo | undefined, now: number): SessionState {
   const open = findOpenAnswer(session.rows);
   const finalStatus = session.stopping ? 'cancelled' : 'done';
   let rows: Row[];
@@ -115,8 +318,22 @@ function applyFinal(session: SessionState, text: string, now: number): SessionSt
   } else {
     rows = session.rows;
   }
+  rows = closeThinking(rows);
+  rows = rows.map((row) =>
+    row.kind === 'tool' && row.status === 'running'
+      ? { ...row, status: 'error' as const, error: row.error ?? 'The turn ended before this tool returned' }
+      : row,
+  );
   rows = markPendingSent(session, rows);
-  return { ...session, rows, streaming: false, stopping: false, pendingRequestId: undefined, updatedAt: now };
+  const next: SessionState = {
+    ...session,
+    rows,
+    streaming: false,
+    stopping: false,
+    pendingRequestId: undefined,
+    updatedAt: now,
+  };
+  return usage ? applyUsage(next, usage, now) : next;
 }
 
 function failPending(session: SessionState, error: string): SessionState {
@@ -196,6 +413,12 @@ export function reducer(state: AppState, action: Action): AppState {
         : next;
     }
 
+    case 'session/e2e':
+      return patchSession(state, action.sessionId, (session) => ({
+        ...session,
+        e2e: action.state,
+      }));
+
     case 'session/draft': {
       if (!state.sessions[action.sessionId]) return state;
       return { ...state, drafts: { ...state.drafts, [action.sessionId]: action.text } };
@@ -212,6 +435,8 @@ export function reducer(state: AppState, action: Action): AppState {
         status: 'sending',
         requestId: action.requestId,
         createdAt: action.now,
+        ...(action.attachments && action.attachments.length > 0 ? { attachments: action.attachments } : {}),
+        ...(action.content && action.content !== text ? { outgoing: action.content } : {}),
       };
       const title = session.title === DEFAULT_TITLE || session.title === '' ? deriveTitle(text) : session.title;
       return {
@@ -250,11 +475,60 @@ export function reducer(state: AppState, action: Action): AppState {
     case 'message/chunk':
       return patchSession(state, action.sessionId, (session) => applyChunk(session, action.delta, action.now));
 
+    case 'message/thinking':
+      return patchSession(state, action.sessionId, (session) => applyThinking(session, action.delta, action.now));
+
+    case 'message/tool-call':
+      return patchSession(state, action.sessionId, (session) =>
+        applyToolCall(session, { callId: action.callId, name: action.name, args: action.args }, action.now),
+      );
+
+    case 'message/tool-result':
+      return patchSession(state, action.sessionId, (session) =>
+        applyToolResult(
+          session,
+          {
+            callId: action.callId,
+            name: action.name,
+            ok: action.ok,
+            result: action.result,
+            error: action.error,
+            durationMs: action.durationMs,
+          },
+          action.now,
+        ),
+      );
+
+    case 'message/approval-request':
+      return patchSession(state, action.sessionId, (session) =>
+        applyApprovalRequest(
+          session,
+          { approvalId: action.approvalId, action: action.action, reason: action.reason },
+          action.now,
+        ),
+      );
+
+    case 'message/approval-status':
+      return patchSession(state, action.sessionId, (session) => ({
+        ...session,
+        rows: session.rows.map((row) =>
+          row.id === action.rowId && row.kind === 'approval'
+            ? { ...row, status: action.status, error: action.error }
+            : row,
+        ),
+        updatedAt: Date.now(),
+      }));
+
+    case 'message/usage':
+      return patchSession(state, action.sessionId, (session) => applyUsage(session, action.usage, action.now));
+
     case 'message/final':
       if (action.text.length === 0 && !findOpenAnswer(state.sessions[action.sessionId]?.rows ?? [])) {
         return state;
       }
-      return patchSession(state, action.sessionId, (session) => applyFinal(session, action.text, action.now));
+      return patchSession(state, action.sessionId, (session) =>
+        applyFinal(session, action.text, action.usage, action.now),
+      );
 
     case 'message/refused':
       return patchSession(state, action.sessionId, (session) => {
@@ -277,9 +551,7 @@ export function reducer(state: AppState, action: Action): AppState {
       return patchSession(state, action.sessionId, (session) => {
         const open = findOpenAnswer(session.rows);
         if (!open) {
-          const pending = session.rows.find(
-            (row) => row.kind === 'user' && row.status === 'sending',
-          );
+          const pending = session.rows.find((row) => row.kind === 'user' && row.status === 'sending');
           if (!pending) return session;
           return { ...failPending(session, action.error), updatedAt: action.now };
         }
@@ -287,7 +559,14 @@ export function reducer(state: AppState, action: Action): AppState {
           session,
           session.rows.map((row) => (row.id === open.id ? { ...open, status: 'interrupted' as const } : row)),
         );
-        return { ...session, rows, streaming: false, stopping: false, pendingRequestId: undefined, updatedAt: action.now };
+        return {
+          ...session,
+          rows,
+          streaming: false,
+          stopping: false,
+          pendingRequestId: undefined,
+          updatedAt: action.now,
+        };
       });
 
     case 'message/stopSent':
@@ -316,6 +595,15 @@ export function reducer(state: AppState, action: Action): AppState {
 
     case 'theme/set':
       return { ...state, theme: action.theme };
+
+    case 'e2e/set':
+      return { ...state, e2e: action.enabled };
+
+    case 'shortcut/set':
+      return { ...state, shortcuts: { ...state.shortcuts, [action.id]: action.binding } };
+
+    case 'shortcuts/reset':
+      return { ...state, shortcuts: {} };
 
     case 'shim/url-set': {
       if (action.url === state.shimUrl) return state;

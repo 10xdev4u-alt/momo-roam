@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Momo Roam — a Roam-like web UI for the Momo (NullClaw) agent harness",
+  "description": "Momo Roam \u2014 a Roam-like web UI for the Momo (NullClaw) agent harness",
   "license": "MIT",
   "scripts": {
     "dev": "vite",
@@ -13,7 +13,9 @@
     "test": "vitest run",
     "spike:mock": "node spike/mock-webchannel-server.mjs",
     "spike": "node spike/probe.mjs",
-    "smoke": "node scripts/smoke.mjs"
+    "smoke": "node scripts/smoke.mjs",
+    "icons": "node scripts/generate-icons.mjs",
+    "lighthouse": "node scripts/lighthouse.mjs"
   },
   "dependencies": {
     "@base-ui/react": "1.9.0",
@@ -23,6 +25,9 @@
     "@earendil-works/elanor-icons-react": "0.1.0",
     "@earendil-works/elanor-markdown": "0.3.1",
     "@earendil-works/elanor-react": "0.3.3",
+    "@noble/ciphers": "2.5.0",
+    "@noble/curves": "2.5.2",
+    "@noble/hashes": "2.5.1",
     "katex": "0.19.1",
     "marked": "18.3.0",
     "react": "19.3.0",

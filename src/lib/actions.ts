@@ -1,5 +1,7 @@
 import { newId, store } from '../store/store';
 import { transport } from '../transport/instance';
+import { composeOutgoing, outgoingTitle } from './attachments';
+import type { Attachment } from '../store/types';
 
 export function createNewSession(title?: string): string {
   const id = newId('s');
@@ -7,9 +9,14 @@ export function createNewSession(title?: string): string {
   return id;
 }
 
-export function sendToSession(sessionId: string, text: string, retryRowId?: string): void {
-  const trimmed = text.trim();
-  if (!trimmed) return;
+export function sendToSession(
+  sessionId: string,
+  text: string,
+  retryRowId?: string,
+  attachments: Attachment[] = [],
+): void {
+  const outgoing = composeOutgoing(text, attachments);
+  if (!outgoing) return;
   const requestId = newId('req');
   if (retryRowId) {
     store.dispatch({ type: 'message/retry', sessionId, rowId: retryRowId, requestId, now: Date.now() });
@@ -17,13 +24,15 @@ export function sendToSession(sessionId: string, text: string, retryRowId?: stri
     store.dispatch({
       type: 'message/send',
       sessionId,
-      text: trimmed,
+      text: outgoingTitle(text, attachments),
+      content: outgoing,
+      attachments,
       requestId,
       rowId: newId('u'),
       now: Date.now(),
     });
   }
-  transport.send(sessionId, trimmed, requestId);
+  transport.send(sessionId, outgoing, requestId);
 }
 
 export function stopSession(sessionId: string): void {

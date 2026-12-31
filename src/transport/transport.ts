@@ -1,6 +1,8 @@
 import type { AppStore } from '../store/store';
 import type { ConnectionPhase } from '../store/types';
-import { SessionSocket, type SocketError, type SocketPhase } from './session-socket';
+import { SessionSocket, type E2eState, type SocketError, type SocketPhase } from './session-socket';
+import type { ApprovalRequestEvent, ToolCallEvent, ToolResultEvent } from '../protocol/events';
+import type { UsageInfo } from '../store/types';
 
 interface Entry {
   socket: SessionSocket;
@@ -68,6 +70,7 @@ export class Transport {
     const socket = new SessionSocket(state.endpoint, sessionId, this.eventsFor(entry), {
       token: this.token,
       pairingCode: state.pairingCode,
+      e2e: state.e2e,
     });
     entry.socket = socket;
     this.entries.set(sessionId, entry);
@@ -92,6 +95,19 @@ export class Transport {
     }
     entry.lastUsed = Date.now();
     entry.socket.send(text, requestId);
+  }
+
+  /** Send an `approval_response` for an inline approval card. */
+  respondApproval(sessionId: string, rowId: string, approvalId: string | undefined, approved: boolean): void {
+    const entry = this.entries.get(sessionId);
+    const sent = entry?.socket.respondApproval(approved, approvalId ?? rowId) ?? false;
+    this.store.dispatch({
+      type: 'message/approval-status',
+      sessionId,
+      rowId,
+      status: sent ? (approved ? 'approved' : 'denied') : 'failed',
+      error: sent ? undefined : 'No connection to the server',
+    });
   }
 
   /** Stop the in-flight answer with the `/stop` chat command. */
@@ -171,14 +187,62 @@ export class Transport {
       onPaired: (token: string) => {
         this.token = token;
       },
+      onE2e: (state: E2eState) => {
+        if (!isCurrent()) return;
+        store.dispatch({ type: 'session/e2e', sessionId, state });
+      },
       onChunk: (delta: string) => {
         if (!isCurrent()) return;
         store.dispatch({ type: 'message/chunk', sessionId, delta, now: Date.now() });
       },
-      onFinal: (text: string) => {
+      onThinking: (delta: string) => {
+        if (!isCurrent()) return;
+        store.dispatch({ type: 'message/thinking', sessionId, delta, now: Date.now() });
+      },
+      onToolCall: (call: ToolCallEvent) => {
+        if (!isCurrent()) return;
+        store.dispatch({
+          type: 'message/tool-call',
+          sessionId,
+          callId: call.callId,
+          name: call.name,
+          args: call.args,
+          now: Date.now(),
+        });
+      },
+      onToolResult: (result: ToolResultEvent) => {
+        if (!isCurrent()) return;
+        store.dispatch({
+          type: 'message/tool-result',
+          sessionId,
+          callId: result.callId,
+          name: result.name,
+          ok: result.ok,
+          result: result.result,
+          error: result.error,
+          durationMs: result.durationMs,
+          now: Date.now(),
+        });
+      },
+      onApprovalRequest: (request: ApprovalRequestEvent) => {
+        if (!isCurrent()) return;
+        store.dispatch({
+          type: 'message/approval-request',
+          sessionId,
+          approvalId: request.approvalId,
+          action: request.action,
+          reason: request.reason,
+          now: Date.now(),
+        });
+      },
+      onUsage: (usage: UsageInfo) => {
+        if (!isCurrent()) return;
+        store.dispatch({ type: 'message/usage', sessionId, usage, now: Date.now() });
+      },
+      onFinal: (text: string, usage?: UsageInfo) => {
         if (!isCurrent()) return;
         this.clearStopTimer(sessionId);
-        store.dispatch({ type: 'message/final', sessionId, text, now: Date.now() });
+        store.dispatch({ type: 'message/final', sessionId, text, usage, now: Date.now() });
       },
       onError: (error: SocketError) => {
         if (!isCurrent()) return;
