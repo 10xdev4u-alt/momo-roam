@@ -4,8 +4,9 @@ A Roam-like web UI for **Momo** (the NullClaw agent harness): pair with a Momo w
 sessions side by side, and read streamed answers in a quiet, Pi-style transcript.
 
 This repository holds **Phase 0** (protocol spike, `spike/`, findings in [`docs/protocol.md`](docs/protocol.md)),
-**Phase 1** (the chat MVP in `src/`) and **Phase 2** (saved sessions, transcript replay and the model list
-through the CLI-backed history shim in `server/shim.mjs`).
+**Phase 1** (the chat MVP in `src/`), **Phase 2** (saved sessions, transcript replay and the model list
+through the CLI-backed history shim in `server/shim.mjs`) and **Phase 3** (tool/thinking/approval cards,
+diff view, token figures, attachments, PWA shell, shortcut editor and the E2E option).
 
 ![Desktop, light](docs/screenshots/desktop-light.png)
 
@@ -40,8 +41,50 @@ through the CLI-backed history shim in `server/shim.mjs`).
   provider and whether a key is configured.
 - **Persistence** — replayed histories and the shim URL survive a reload; live-only sessions stay ephemeral.
 
-Out of scope for now (needs wire events Momo does not emit yet): tool cards, approvals, agents list.
 See `docs/protocol.md` §"Phase 2" for the decision and the live verification.
+
+## What is in Phase 3
+
+Everything here renders **only from wire events** — when the harness sends nothing, nothing is shown.
+
+- **Tool cards** — `tool_call` / `tool_result` become compact cards (tool name, argument summary, status,
+  duration); expanding shows arguments and result. `write`/`edit`-style calls and unified-diff results get a
+  **diff view** (line numbers, `+`/`−`, added/removed counts). Shell calls show the command and output.
+- **Thinking rows** — `assistant_thinking` (or `thinking`) deltas stream into a collapsed "Thought" row.
+- **Approval cards** — `approval_request` shows the action + reason with **Approve / Deny**, which send
+  `approval_response` back over the same socket.
+- **Token and cost figures** — `usage` on `assistant_final` (or a standalone `usage` event) shows per-answer
+  `in / out / $` and a session total in the title bar.
+- **Attachments** — attach up to four text files (64 KB each) from the composer. The wire carries one
+  `content` string, so files are inlined as fenced blocks after the message; the row shows the caption and
+  chips.
+- **PWA** — `manifest.webmanifest`, 192/512/maskable icons, and a **shell-only** service worker
+  (`dist/sw.js`, precaches the entry shell + fonts, caches other same-origin assets on use, never caches
+  API/history/session/model routes or cross-origin data).
+- **Keyboard shortcut editor** — Settings lists the shortcuts (palette, settings, new session, focus
+  composer, toggle theme); click a keycap and press a new combination. Conflicts are refused, defaults
+  reset in one click; bindings persist in `localStorage`.
+- **E2E option** — Settings → Encryption negotiates the web channel's own scheme (`payload.client_pub`
+  X25519 key, `SHA-256("webchannel-e2e-v1" || shared)`, ChaCha20-Poly1305 with a 12-byte nonce). If the
+  server returns no `agent_pub`, the UI says the connection stays plaintext.
+
+### Which of these today's Momo binary actually sends
+
+Checked against `10xdev4u-alt/momo` `main` (`63523fa`) and the live Altare sandbox (Phase 5 release
+binary):
+
+| Event | Emitted by `web.zig` today? |
+|---|---|
+| `assistant_chunk`, `assistant_final`, `error` | yes |
+| `tool_call`, `tool_result`, `approval_request`, `approval_response` | **no** — in the spec, not handled in `web.zig` |
+| `assistant_thinking`, `usage` | **no** — additive events this UI understands |
+| `pairing_request.client_pub` / `payload.e2e` | yes — E2E works against the real channel |
+
+`-Dweb_ui_events=true` adds only the HTTP endpoints `/api/v1/sessions|models|agents`; the published
+release binary is built with flags off (`GET /api/v1/sessions` returned 404, `momo team` is not
+compiled in). So on the current harness the tool, thinking, approval and token features stay hidden;
+nothing is faked. `spike/mock-webchannel-server.mjs` emits them for the smoke test (`/tools…`,
+`/approve…` triggers), and unit tests cover the reducer paths.
 
 ## Run it
 
@@ -87,32 +130,46 @@ npm run preview        # serves dist/ with SPA fallback
 | `npm run spike:mock` | WebChannel v1 mock server (`spike/mock-webchannel-server.mjs`) |
 | `npm run spike -- --url ws://127.0.0.1:32199/ws-mock` | Phase 0 probe (pair, send, delta==final, two sessions, `/stop`) |
 | `npm run smoke` | Playwright/Chromium smoke of the built app against the mock (needs `npm run build`) |
+| `npm run lighthouse` | Lighthouse 11 PWA audit (`installable-manifest`, `viewport`) against the built shell |
+| `npm run icons` | Regenerate the PWA icons under `public/icons/` |
 | `node scripts/live-check.mjs --url ws://127.0.0.1:32123/ws-<secret>` | Pair + one real answer in the browser against a real Momo channel |
 | `node scripts/live-check.mjs --url … --shim http://127.0.0.1:32124` | Also replays a saved session from the shim and continues it |
+| `node scripts/live-check.mjs --url … --e2e` | Toggles Encryption on before sending (verified against the sandbox gateway) |
 
-The smoke writes `docs/screenshots/{desktop,mobile}-{light,dark}.png` and `mobile-drawer-dark.png`.
+The smoke writes `docs/screenshots/{desktop,mobile}-{light,dark}.png`, `mobile-drawer-dark.png`,
+`offline-shell-dark.png` and the 2×2 review sheet `phase3-matrix.png`.
 
 ## How it is put together
 
 ```
 src/
-  protocol/envelope.ts        WebChannel v1 envelope shapes, parse/build, endpoint normalisation
-  transport/session-socket.ts one WebSocket: pair, queue sends, chunk/final/error events
+  protocol/envelope.ts        WebChannel v1 envelope shapes, parse/build, endpoint normalisation, e2e payload
+  protocol/events.ts          tool_call / tool_result / approval_request / thinking / usage payload readers
+  transport/session-socket.ts one WebSocket: pair, queue sends, chunk/final/error + Phase 3 events, E2E
   transport/transport.ts      socket per session (max 3), shared in-memory token, reconnect backoff
   history/shim.ts             history shim client (sessions, history, models) and URL/time helpers
   lib/history.ts              shim refresh, history open/load actions
+  lib/e2e.ts                  X25519 + ChaCha20-Poly1305 client (matches web.zig derivation)
+  lib/diff.ts                 unified-diff parser and bounded LCS line diff
+  lib/attachments.ts          text-file validation and fenced inline encoding
+  lib/shortcuts.ts            shortcut definitions, matching, conflict check, keycap formatting
 server/shim.mjs               read-only HTTP front over `momo history …` / `momo models summary`
-  store/types.ts              AppState, SessionState, Row
-  store/reducers.ts           pure reducer: send / chunk / final / refused / retry / stop / interrupted
-  store/persistence.ts        localStorage ⇄ state (sessions, titles, endpoint, theme, drafts)
+  store/types.ts              AppState, SessionState, Row (user, answer, tool, thinking, approval)
+  store/reducers.ts           pure reducer: send / chunk / final / refused / retry / stop / tool / thinking /
+                              approval / usage / e2e / shortcuts
+  store/persistence.ts        localStorage ⇄ state (sessions, titles, endpoint, theme, drafts, shortcuts, e2e)
   store/store.ts              external store + useSyncExternalStore hook
   markdown/engines.ts         lazy Shiki highlighter + KaTeX engine
   components/                 PairScreen, Sidebar, TitleBar, Transcript, Composer, WorkingTicker,
-                              CommandPalette, SettingsSheet
+                              CommandPalette, SettingsSheet, ToolCard, DiffView, ThinkingRow, ApprovalCard,
+                              ShortcutEditor
   styles/app.css              layout, hairlines, responsive drawer, motion
+  sw.template.js              shell service worker template (asset list injected at build)
+public/                       manifest.webmanifest, icons, apple-touch-icon
 spike/                        mock WebChannel v1 server + Phase 0 probe
 docs/protocol.md              protocol findings and what the UI does about each gap
-scripts/                      smoke.mjs (mock), live-check.mjs (real channel)
+scripts/                      smoke.mjs (mock), live-check.mjs (real channel), lighthouse.mjs,
+                              generate-icons.mjs
 ```
 
 State lives outside components (a small external store) and every mutation goes through a reducer, so the
@@ -120,8 +177,9 @@ transport only dispatches actions and the reducers are covered by unit tests.
 
 ### What survives a reload
 
-`localStorage["momo-roam:v1"]`: endpoint, session ids + titles, active session, theme, per-session drafts.
-The access token is kept in memory only. **Messages are ephemeral** — the web channel has no history replay.
+`localStorage["momo-roam:v1"]`: endpoint, session ids + titles, active session, theme, per-session drafts,
+custom keyboard shortcuts and the E2E toggle. The access token is kept in memory only. **Live messages are
+ephemeral** — the web channel has no history replay (the shim replays saved sessions as text).
 
 ## Licences
 
@@ -140,3 +198,6 @@ Momo Roam is MIT (`LICENSE`). Third-party licence files are kept under `licenses
 | `katex` | 0.19.1 | MIT |
 | `shiki` | 4.4.3 | MIT |
 | `marked` | 18.3.0 | MIT |
+| `@noble/ciphers` | 2.5.0 | MIT |
+| `@noble/curves` | 2.5.2 | MIT |
+| `@noble/hashes` | 2.5.1 | MIT |

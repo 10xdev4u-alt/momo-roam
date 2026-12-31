@@ -2,6 +2,9 @@ import { useEffect, useRef } from 'react';
 import { MarkdownEnginesProvider } from '@earendil-works/elanor-markdown/react';
 import { engines } from './markdown/engines';
 import { newId, store, useAppState } from './store/store';
+import { effectiveShortcuts, matchShortcut } from './lib/shortcuts';
+import { toggledTheme } from './lib/theme';
+import { createNewSession } from './lib/actions';
 import { transport } from './transport/instance';
 import { applyTheme } from './lib/theme';
 import { refreshShimData } from './lib/history';
@@ -36,6 +39,7 @@ export function App() {
   const overlay = useAppState((s) => s.overlay);
   const theme = useAppState((s) => s.theme);
   const shimUrl = useAppState((s) => s.shimUrl);
+  const e2e = useAppState((s) => s.e2e);
   const previousEndpoint = useRef(endpoint);
 
   useEffect(() => {
@@ -74,6 +78,16 @@ export function App() {
     if (endpoint && activeId) transport.ensure(activeId);
   }, [endpoint, activeId]);
 
+  const previousE2e = useRef(e2e);
+  useEffect(() => {
+    if (previousE2e.current === e2e) return;
+    previousE2e.current = e2e;
+    if (!endpointValidated) return;
+    // E2E is negotiated per socket, so a toggle reconnects the active session.
+    transport.reset();
+    if (activeId) transport.ensure(activeId);
+  }, [e2e, endpointValidated, activeId]);
+
   useEffect(() => {
     if (!endpointValidated) return;
     const state = store.getState();
@@ -84,17 +98,25 @@ export function App() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      const mod = event.metaKey || event.ctrlKey;
-      const key = event.key.toLowerCase();
-      if (mod && key === 'k') {
+      const state = store.getState();
+      if (!state.endpointValidated) return;
+      const matched = matchShortcut(event, effectiveShortcuts(state.shortcuts));
+      if (!matched) return;
+      if (matched === 'palette') {
         event.preventDefault();
-        const state = store.getState();
         store.dispatch({ type: 'overlay/set', overlay: state.overlay === 'palette' ? null : 'palette' });
-      } else if (mod && key === ',') {
-        const state = store.getState();
-        if (!state.endpointValidated) return;
+      } else if (matched === 'settings') {
         event.preventDefault();
         store.dispatch({ type: 'overlay/set', overlay: state.overlay === 'settings' ? null : 'settings' });
+      } else if (matched === 'new-session') {
+        event.preventDefault();
+        createNewSession();
+      } else if (matched === 'focus-composer') {
+        event.preventDefault();
+        document.querySelector<HTMLTextAreaElement>('[data-testid="composer-input"] textarea')?.focus();
+      } else if (matched === 'toggle-theme') {
+        event.preventDefault();
+        store.dispatch({ type: 'theme/set', theme: toggledTheme(state.theme) });
       }
     };
     window.addEventListener('keydown', onKey);

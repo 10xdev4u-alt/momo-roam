@@ -4,16 +4,58 @@ import { ContentCopyIcon } from '@earendil-works/elanor-icons-react/content-copy
 import { store, useAppState } from '../store/store';
 import { sendToSession } from '../lib/actions';
 import { loadHistory } from '../lib/history';
-import { formatClock } from '../lib/format';
-import type { AnswerRow, Row, UserRow } from '../store/types';
+import { formatBytes } from '../lib/attachments';
+import { formatClock, formatCost, formatTokenCount } from '../lib/format';
+import type { AnswerRow, Row, UsageInfo, UserRow } from '../store/types';
 import { AnswerMarkdown } from './AnswerMarkdown';
+import { ApprovalCard } from './ApprovalCard';
+import { ThinkingRow } from './ThinkingRow';
+import { ToolCard } from './ToolCard';
 import { WorkingTicker } from './WorkingTicker';
 
-function rowText(row: Row): string {
-  return row.text;
+function rowSignature(row: Row): string {
+  switch (row.kind) {
+    case 'user':
+      return `${row.id}:u:${row.text.length}:${row.status}`;
+    case 'answer':
+      return `${row.id}:a:${row.text.length}:${row.status}`;
+    case 'thinking':
+      return `${row.id}:t:${row.text.length}:${row.status}`;
+    case 'tool':
+      return `${row.id}:c:${row.status}:${row.result === undefined ? 0 : 1}`;
+    case 'approval':
+      return `${row.id}:p:${row.status}`;
+  }
+}
+
+function usageParts(usage: UsageInfo): string[] {
+  const parts: string[] = [];
+  if (usage.promptTokens !== undefined) parts.push(`${formatTokenCount(usage.promptTokens)} in`);
+  if (usage.completionTokens !== undefined) parts.push(`${formatTokenCount(usage.completionTokens)} out`);
+  if (usage.totalTokens !== undefined && usage.promptTokens === undefined && usage.completionTokens === undefined) {
+    parts.push(`${formatTokenCount(usage.totalTokens)} tokens`);
+  }
+  if (usage.costUsd !== undefined) parts.push(formatCost(usage.costUsd));
+  return parts;
+}
+
+export function UsageLine({ usage, label = 'Tokens' }: { usage: UsageInfo; label?: string }) {
+  const parts = usageParts(usage);
+  if (parts.length === 0) return null;
+  return (
+    <span className="usage-line" data-testid="usage-line">
+      <span className="usage-label">{label}</span>
+      {parts.map((part) => (
+        <span key={part} className="usage-part">
+          {part}
+        </span>
+      ))}
+    </span>
+  );
 }
 
 function UserMessageRow({ row, sessionId }: { row: UserRow; sessionId: string }) {
+  const attachments = row.attachments ?? [];
   return (
     <article className="row row-user" data-status={row.status} data-testid="row-user">
       <div className="sender-line">
@@ -21,6 +63,16 @@ function UserMessageRow({ row, sessionId }: { row: UserRow; sessionId: string })
         <span className="row-time">{formatClock(row.createdAt)}</span>
       </div>
       <div className="user-text">{row.text}</div>
+      {attachments.length > 0 && (
+        <ul className="attach-list" aria-label="Attachments">
+          {attachments.map((attachment) => (
+            <li key={attachment.id} className="attach-chip" data-testid="attach-chip">
+              <span className="attach-name">{attachment.name}</span>
+              <span className="attach-size">{formatBytes(attachment.size)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
       {row.status === 'sending' && <div className="row-meta">Sending…</div>}
       {row.status === 'failed' && (
         <div className="row-error" role="alert">
@@ -29,7 +81,7 @@ function UserMessageRow({ row, sessionId }: { row: UserRow; sessionId: string })
             hierarchy="tertiary"
             density="compact"
             data-testid="retry-button"
-            onClick={() => sendToSession(sessionId, row.text, row.id)}
+            onClick={() => sendToSession(sessionId, row.outgoing ?? row.text, row.id)}
           >
             Retry
           </Button>
@@ -62,19 +114,22 @@ function AnswerMessageRow({ row, streaming }: { row: AnswerRow; streaming: boole
       {row.status === 'interrupted' && (
         <div className="row-meta row-meta-negative">Interrupted — the connection dropped before the answer finished</div>
       )}
-      {row.status === 'done' && (
+      {(row.status === 'done' || row.usage) && (
         <div className="row-foot">
-          <button
-            type="button"
-            className="copy-button"
-            aria-label="Copy answer"
-            onClick={() => {
-              void navigator.clipboard?.writeText(row.text).then(() => setCopied(true));
-            }}
-          >
-            <ContentCopyIcon aria-hidden="true" />
-            <span>{copied ? 'Copied' : 'Copy'}</span>
-          </button>
+          {row.status === 'done' && (
+            <button
+              type="button"
+              className="copy-button"
+              aria-label="Copy answer"
+              onClick={() => {
+                void navigator.clipboard?.writeText(row.text).then(() => setCopied(true));
+              }}
+            >
+              <ContentCopyIcon aria-hidden="true" />
+              <span>{copied ? 'Copied' : 'Copy'}</span>
+            </button>
+          )}
+          {row.usage && <UsageLine usage={row.usage} />}
         </div>
       )}
     </article>
@@ -94,7 +149,7 @@ export function Transcript() {
   const stickRef = useRef(true);
 
   const rows = session?.rows ?? [];
-  const lastRowText = rows.length > 0 ? rowText(rows[rows.length - 1]) : '';
+  const lastRowSignature = rows.length > 0 ? rowSignature(rows[rows.length - 1]) : '';
   const startedAt = session?.rows.length
     ? (session.rows.find((row) => row.kind === 'user' && row.requestId === session.pendingRequestId)?.createdAt ??
       session.updatedAt)
@@ -110,7 +165,7 @@ export function Transcript() {
     const el = scrollerRef.current;
     if (!el || !stickRef.current) return;
     el.scrollTop = el.scrollHeight;
-  }, [activeId, rows.length, lastRowText]);
+  }, [activeId, rows.length, lastRowSignature]);
 
   const onScroll = () => {
     const el = scrollerRef.current;
@@ -129,9 +184,7 @@ export function Transcript() {
     <>
       {offline && (
         <div className="conn-banner" role="alert" data-testid="connection-banner">
-          <span>
-            {connectionError ?? 'Connection lost'} — reconnecting…
-          </span>
+          <span>{connectionError ?? 'Connection lost'} — reconnecting…</span>
           <button
             type="button"
             className="conn-banner-action"
@@ -180,13 +233,20 @@ export function Transcript() {
           )}
 
           {activeId &&
-            rows.map((row) =>
-              row.kind === 'user' ? (
-                <UserMessageRow key={row.id} row={row} sessionId={activeId} />
-              ) : (
-                <AnswerMessageRow key={row.id} row={row} streaming={Boolean(session?.streaming)} />
-              ),
-            )}
+            rows.map((row) => {
+              switch (row.kind) {
+                case 'user':
+                  return <UserMessageRow key={row.id} row={row} sessionId={activeId} />;
+                case 'answer':
+                  return <AnswerMessageRow key={row.id} row={row} streaming={Boolean(session?.streaming)} />;
+                case 'thinking':
+                  return <ThinkingRow key={row.id} row={row} />;
+                case 'tool':
+                  return <ToolCard key={row.id} row={row} />;
+                case 'approval':
+                  return <ApprovalCard key={row.id} row={row} sessionId={activeId} />;
+              }
+            })}
 
           {pending && session && <WorkingTicker label={tickerLabel} startedAt={startedAt || session.updatedAt} />}
         </div>

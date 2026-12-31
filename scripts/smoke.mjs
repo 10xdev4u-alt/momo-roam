@@ -6,6 +6,7 @@
 //   npm run build && node scripts/smoke.mjs [--headed]
 import { createServer } from 'node:http';
 import { readFile, stat, mkdir } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -344,12 +345,205 @@ async function main() {
     );
   });
 
+  // ── 6c. Phase 3: tool cards, thinking, diff and token figures ───────────
+  await step('tool cards, thinking row, diff view and token figures render from wire events', async () => {
+    await page.getByRole('button', { name: 'New session' }).click();
+    await send('/tools please');
+    await waitForAnswerDone('/tools please');
+    await page.waitForFunction(() => document.querySelectorAll('[data-testid="row-tool"]').length >= 2, undefined, {
+      timeout: 6000,
+    });
+    const thinking = page.getByTestId('row-thinking').first();
+    await thinking.waitFor({ timeout: 4000 });
+    assert((await thinking.getAttribute('data-status')) === 'done', 'thinking row did not settle');
+    await page.getByTestId('thinking-toggle').first().click();
+    await page.getByTestId('thinking-body').first().waitFor({ timeout: 3000 });
+    assert(
+      (await page.getByTestId('thinking-body').first().innerText()).includes('port constant'),
+      'thinking body does not show the streamed thought',
+    );
+
+    const shellCard = page.locator('[data-testid="row-tool"][data-tool="shell"]').first();
+    assert((await shellCard.getAttribute('data-status')) === 'ok', 'shell tool did not settle ok');
+    await shellCard.getByTestId('tool-toggle').click();
+    await shellCard.getByTestId('tool-result').waitFor({ timeout: 3000 });
+    assert(
+      (await shellCard.getByTestId('tool-result').innerText()).includes('3 tests passed'),
+      'shell result text missing',
+    );
+
+    const editCard = page.locator('[data-testid="row-tool"][data-tool="edit"]').first();
+    await editCard.getByTestId('tool-toggle').click();
+    const diff = editCard.getByTestId('diff-view');
+    await diff.waitFor({ timeout: 3000 });
+    const diffText = await diff.innerText();
+    assert(diffText.includes('src/server.ts'), 'diff has no path header');
+    assert(diffText.includes('const port = 3000;') && diffText.includes('const port = 32123;'), 'diff lines missing');
+    assert(diffText.includes('+1') && diffText.includes('−1'), 'diff summary missing');
+
+    const usageLine = page.getByTestId('usage-line').last();
+    await usageLine.waitFor({ timeout: 3000 });
+    const usageText = await usageLine.innerText();
+    assert(usageText.includes('1.2k in') && usageText.includes('168 out') && usageText.includes('$0.00042'), `usage line shows ${usageText}`);
+    const chip = await page.getByTestId('session-usage').innerText();
+    assert(chip.includes('1.4k tok'), `session usage chip shows ${chip}`);
+    assert((await page.getByTestId('e2e-chip').count()) === 0, 'e2e chip should be hidden while e2e is off');
+  });
+
+  // ── 6d. Phase 3: approval card sends approval_response ──────────────────
+  await step('approval card sends approval_response and the turn continues', async () => {
+    await send('/approve this');
+    const card = page.getByTestId('row-approval');
+    await card.waitFor({ timeout: 6000 });
+    assert((await card.innerText()).includes('rm -rf build'), 'approval card does not show the action');
+    assert((await card.getAttribute('data-status')) === 'pending', 'approval card should start pending');
+    await page.getByTestId('approval-approve').click();
+    await waitForAnswerDone('APPROVED');
+    assert((await card.getAttribute('data-status')) === 'approved', 'approval card did not settle approved');
+    const stats = mock.stats();
+    assert(
+      stats.approvals.some((entry) => entry.approved === true),
+      'mock never received approval_response with approved=true',
+    );
+    await page.waitForFunction(
+      () =>
+        [...document.querySelectorAll('[data-testid="row-tool"]')].some(
+          (node) => node.getAttribute('data-tool') === 'shell' && node.getAttribute('data-status') === 'ok',
+        ),
+      undefined,
+      { timeout: 4000 },
+    );
+  });
+
+  // ── 6e. Phase 3: attachments ────────────────────────────────────────────
+  await step('text attachments are inlined into the sent message', async () => {
+    await page.getByRole('button', { name: 'New session' }).click();
+    await page.getByTestId('attach-input').setInputFiles({
+      name: 'notes.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('attachment body from smoke'),
+    });
+    await page.getByTestId('composer-attach-chip').waitFor({ timeout: 4000 });
+    assert((await page.getByTestId('composer-attach-chip').innerText()).includes('notes.txt'), 'attach chip missing');
+    await send('read this file');
+    await waitForAnswerDone('attachment body from smoke');
+    const user = page.locator('[data-testid="row-user"]').last();
+    assert((await user.innerText()).includes('read this file'), 'caption missing from the user row');
+    await user.getByTestId('attach-chip').waitFor({ timeout: 3000 });
+    assert((await page.getByTestId('composer-attach-chip').count()) === 0, 'attachment chip not cleared after send');
+    // binary files are refused with a visible reason
+    await page.getByTestId('attach-input').setInputFiles({
+      name: 'photo.png',
+      mimeType: 'image/png',
+      buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47]),
+    });
+    await page.getByTestId('attach-error').waitFor({ timeout: 3000 });
+    assert((await page.getByTestId('attach-error').innerText()).includes('not a text file'), 'binary refusal missing');
+  });
+
+  // ── 6f. Phase 3: keyboard shortcut editor ───────────────────────────────
+  await step('shortcut editor rebinds the palette key and resets to defaults', async () => {
+    await page.keyboard.press('Control+,');
+    await page.getByTestId('settings-sheet').waitFor({ timeout: 4000 });
+    await page.getByTestId('shortcut-palette').click();
+    await page.getByTestId('shortcut-recording-hint').waitFor({ timeout: 3000 });
+    await page.keyboard.press('Control+Shift+P');
+    await page.waitForFunction(
+      () => !document.querySelector('[data-testid="shortcut-palette"]')?.hasAttribute('data-recording'),
+      undefined,
+      { timeout: 3000 },
+    );
+    assert((await page.getByTestId('shortcut-palette').innerText()).includes('P'), 'rebound key not shown');
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('[data-testid="settings-sheet"]'), undefined, {
+      timeout: 3000,
+    });
+
+    await page.keyboard.press('Control+K');
+    await page.waitForTimeout(200);
+    assert((await page.getByTestId('palette-input').count()) === 0, 'old palette shortcut still active');
+    await page.keyboard.press('Control+Shift+P');
+    await page.getByTestId('palette-input').waitFor({ timeout: 3000 });
+    await page.keyboard.press('Escape');
+
+    await page.keyboard.press('Control+,');
+    await page.getByTestId('settings-sheet').waitFor({ timeout: 4000 });
+    await page.getByTestId('shortcuts-reset').click();
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Control+K');
+    await page.getByTestId('palette-input').waitFor({ timeout: 3000 });
+    await page.keyboard.press('Escape');
+  });
+
+  // ── 6g. Phase 3: PWA manifest and service worker ────────────────────────
+  await step('PWA manifest is valid and the shell service worker is active', async () => {
+    const manifestInfo = await page.evaluate(async () => {
+      const link = document.querySelector('link[rel="manifest"]');
+      if (!link) return { ok: false, reason: 'no manifest link' };
+      const response = await fetch(link.getAttribute('href'));
+      const manifest = await response.json();
+      return { ok: true, manifest };
+    });
+    assert(manifestInfo.ok, `manifest link missing: ${manifestInfo.reason ?? ''}`);
+    const manifest = manifestInfo.manifest;
+    assert(manifest.name === 'Momo Roam' && manifest.short_name, 'manifest name/short_name missing');
+    assert(manifest.display === 'standalone', 'manifest display is not standalone');
+    assert(manifest.start_url === '/', 'manifest start_url is not /');
+    const sizes = (manifest.icons ?? []).map((icon) => icon.sizes);
+    assert(sizes.includes('192x192') && sizes.includes('512x512'), 'manifest icons lack 192/512');
+
+    const sw = await page.evaluate(async () => {
+      const registration = await Promise.race([
+        navigator.serviceWorker.ready,
+        new Promise((resolve) => setTimeout(() => resolve(null), 8000)),
+      ]);
+      if (!registration) return { ok: false, reason: 'timed out waiting for the service worker' };
+      const response = await fetch('/icons/icon-512.png');
+      if (!response.ok) return { ok: false, reason: 'icon not served' };
+      return { ok: true, active: Boolean(registration.active), scope: registration.scope };
+    });
+    assert(sw.ok, `service worker: ${sw.reason ?? ''}`);
+    assert(sw.active, 'service worker is not active');
+    assert(sw.scope.endsWith('/'), `unexpected scope ${sw.scope}`);
+  });
+
+  // ── 6h. Phase 3: E2E option ─────────────────────────────────────────────
+  await step('E2E toggle negotiates X25519 with the server and streams encrypted text', async () => {
+    await page.keyboard.press('Control+,');
+    await page.getByTestId('settings-sheet').waitFor({ timeout: 4000 });
+    await page.getByTestId('e2e-on').click();
+    await page.keyboard.press('Escape');
+    await page.getByTestId('e2e-chip').waitFor({ timeout: 6000 });
+    await page.locator('.conn-chip', { hasText: 'Connected' }).waitFor({ timeout: 6000 });
+    await send('encrypted hello');
+    await waitForAnswerDone('encrypted hello');
+    const answer = await answerRows().last().innerText();
+    assert(answer.includes('Mock answer for: encrypted hello'), 'decrypted answer text missing');
+    assert(
+      (await page.evaluate(() => localStorage.getItem('momo-roam:v1') ?? '')).includes('"e2e":true'),
+      'e2e setting not persisted',
+    );
+
+    await page.keyboard.press('Control+,');
+    await page.getByTestId('settings-sheet').waitFor({ timeout: 4000 });
+    assert((await page.getByTestId('e2e-status').innerText()).includes('Encrypted'), 'settings do not report encrypted');
+    await page.getByTestId('e2e-off').click();
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('[data-testid="e2e-chip"]'), undefined, { timeout: 6000 });
+  });
+
   // ── 7. Screenshots: 1440 and 375, light and dark ────────────────────────
   await step('screenshots at 1440 and 375 in light and dark', async () => {
     await page.getByRole('button', { name: 'New session' }).click();
-    await send('Show me a markdown answer with a code block and a table');
-    await waitForAnswerDone('Show me a markdown answer');
-    await page.waitForTimeout(600); // let Shiki colour the code block
+    await send('/tools show me the tool cards');
+    await waitForAnswerDone('/tools show me the tool cards');
+    await page.waitForTimeout(500);
+    const editCard = page.locator('[data-testid="row-tool"][data-tool="edit"]').first();
+    await editCard.getByTestId('tool-toggle').click();
+    await editCard.getByTestId('diff-view').waitFor({ timeout: 3000 });
+    await page.getByTestId('thinking-toggle').first().click();
+    await page.getByTestId('thinking-body').first().waitFor({ timeout: 3000 });
+    await page.waitForTimeout(400);
 
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.evaluate(() => {
@@ -379,10 +573,45 @@ async function main() {
     await page.screenshot({ path: path.join(shotsDir, 'mobile-drawer-dark.png') });
     await page.locator('.session-row').first().click();
     await page.waitForFunction(() => !document.querySelector('.rail[data-open]'), undefined, { timeout: 3000 });
+
+    // 2x2 review sheet: the four states side by side for the visual checklist
+    const four = ['desktop-light.png', 'desktop-dark.png', 'mobile-light.png', 'mobile-dark.png'];
+    const sheet = await browser.newPage({ viewport: { width: 1880, height: 1520 } });
+    const cells = four
+      .map((name) => {
+        const data = readFileSync(path.join(shotsDir, name)).toString('base64');
+        const wide = name.startsWith('desktop');
+        return `<figure class="${wide ? 'wide' : 'tall'}"><img src="data:image/png;base64,${data}"><figcaption>${name}</figcaption></figure>`;
+      })
+      .join('');
+    await sheet.setContent(
+      `<!doctype html><style>body{margin:0;background:#808080;font:12px sans-serif;display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:12px;box-sizing:border-box;height:100vh}figure{margin:0;display:flex;flex-direction:column;gap:4px;align-items:center;justify-content:center}img{max-width:100%;max-height:100%;object-fit:contain;border:1px solid #333}figcaption{color:#fff}</style>${cells}`,
+    );
+    await sheet.screenshot({ path: path.join(shotsDir, 'phase3-matrix.png') });
+    await sheet.close();
   });
 
   await step('no console errors', async () => {
     assert(consoleErrors.length === 0, `console errors: ${consoleErrors.join(' | ')}`);
+  });
+
+  // ── 8. Offline shell (service worker) ───────────────────────────────────
+  await step('the cached shell still boots with the network offline', async () => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.evaluate(() => {
+      document.documentElement.dataset.colorScheme = 'dark';
+    });
+    await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller), undefined, { timeout: 6000 });
+    await context.setOffline(true);
+    await page.reload();
+    await page.getByTestId('transcript').waitFor({ timeout: 8000 });
+    assert(
+      (await page.locator('.app-frame').count()) === 1,
+      'the offline shell did not render the app frame',
+    );
+    await page.getByTestId('connection-banner').waitFor({ timeout: 6000 });
+    await page.screenshot({ path: path.join(shotsDir, 'offline-shell-dark.png') });
+    await context.setOffline(false);
   });
 
   await browser.close();

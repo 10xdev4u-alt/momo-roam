@@ -8,6 +8,7 @@ import { connectionLabel } from '../lib/format';
 import { refreshShimData, refreshActiveHistory, setShimUrl } from '../lib/history';
 import { normalizeShimUrl, shortModelName } from '../history/shim';
 import type { ThemePref } from '../store/types';
+import { ShortcutEditor } from './ShortcutEditor';
 
 const THEMES: Array<{ value: ThemePref; label: string }> = [
   { value: 'system', label: 'System' },
@@ -28,6 +29,10 @@ export function SettingsSheet() {
   const serverSessions = useAppState((s) => s.serverSessions);
   const models = useAppState((s) => s.models);
   const modelsError = useAppState((s) => s.modelsError);
+  const e2eEnabled = useAppState((s) => s.e2e);
+  const sessionE2e = useAppState((s) =>
+    s.activeSessionId ? (s.sessions[s.activeSessionId]?.e2e ?? 'off') : 'off',
+  );
   const [shimDraft, setShimDraft] = useState(shimUrl);
   const [shimDraftError, setShimDraftError] = useState<string | null>(null);
 
@@ -108,6 +113,52 @@ export function SettingsSheet() {
               </button>
             ))}
           </div>
+        </section>
+
+        <section className="sheet-section">
+          <h3>Keyboard shortcuts</h3>
+          <ShortcutEditor />
+        </section>
+
+        <section className="sheet-section">
+          <h3>Encryption</h3>
+          <p className="sheet-copy">
+            End-to-end encryption uses the web channel&rsquo;s X25519 key exchange and ChaCha20-Poly1305 payloads
+            (<code>payload.client_pub</code> at pair time). It only applies when the server advertises an{' '}
+            <code>agent_pub</code>; otherwise the connection stays plaintext and says so below.
+          </p>
+          <div className="segmented" role="group" aria-label="End-to-end encryption">
+            <button
+              type="button"
+              className="segmented-item"
+              data-testid="e2e-off"
+              aria-pressed={!e2eEnabled}
+              onClick={() => store.dispatch({ type: 'e2e/set', enabled: false })}
+            >
+              Off
+            </button>
+            <button
+              type="button"
+              className="segmented-item"
+              data-testid="e2e-on"
+              aria-pressed={e2eEnabled}
+              onClick={() => store.dispatch({ type: 'e2e/set', enabled: true })}
+            >
+              On
+            </button>
+          </div>
+          <dl className="kv">
+            <dt>Session</dt>
+            <dd data-testid="e2e-status" data-state={sessionE2e}>
+              {!e2eEnabled
+                ? 'Off'
+                : sessionE2e === 'on'
+                  ? 'Encrypted'
+                  : sessionE2e === 'unsupported'
+                    ? 'Server does not offer an E2E key — sent in plaintext'
+                    : 'Negotiating…'}
+            </dd>
+          </dl>
         </section>
 
         <section className="sheet-section">
@@ -228,9 +279,10 @@ export function SettingsSheet() {
         <section className="sheet-section">
           <h3>About</h3>
           <p className="sheet-copy">
-            Momo Roam 0.1.0 — Phase 2. Session ids and titles live in this browser&apos;s storage; live messages
+            Momo Roam 0.1.0 — Phase 3. Session ids and titles live in this browser&apos;s storage; live messages
             are ephemeral until a history shim replays saved sessions from Momo. Streaming text arrives as deltas
-            and is replaced by the final answer.
+            and is replaced by the final answer. Tool cards, approvals, thinking rows, diffs and token figures
+            render only when the harness sends those events — nothing is invented when it does not.
           </p>
         </section>
       </div>

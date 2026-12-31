@@ -244,3 +244,75 @@ LIVE PASS
 
 Afterwards `GET /history` for that session returned 4 messages — the replayed session continued on the
 same harness session (`docs/screenshots/live-desktop-history.png`).
+
+## Phase 3 — events the polish layer reads, and what Momo actually sends
+
+Date: 2027-01-01. Checked against `10xdev4u-alt/momo` `main` (`63523fa`, all five harness phases merged)
+and the Altare sandbox running the Phase 5 release binary.
+
+### What the harness emits today
+
+| Event | Direction | `web.zig` | Notes |
+|---|---|---|---|
+| `pairing_request` / `pairing_result` | both | yes | `payload.client_pub` accepted; the reply adds `e2e: { alg, agent_pub }` when a key was derived |
+| `user_message` | UI → core | yes | plain `content`, or `payload.e2e` (ChaCha20-Poly1305) when pairing carried `client_pub` |
+| `assistant_chunk` / `assistant_final` | core → UI | yes | `payload.e2e` instead of `content` when the session is encrypted |
+| `error` | both | yes | |
+| `tool_call`, `tool_result`, `approval_request`, `approval_response` | both | **no** | in `spec/webchannel_v1.json`, never written or handled by `web.zig` |
+| `assistant_thinking`, `thinking`, `usage` | core → UI | **no** | additive events this UI understands; not implemented in the harness |
+
+`-Dweb_ui_events=true` (Phase 5) adds three HTTP GET routes on the gateway — `/api/v1/sessions`,
+`/api/v1/models`, `/api/v1/agents` — not wire events. The published `latest` release asset is the
+flags-off build: on the sandbox `momo team` prints `Unknown command: team` and
+`GET http://127.0.0.1:3000/api/v1/sessions` returns 404. `momo history show --json` still reads only the
+text `messages` table, so replay stays text-only.
+
+### What the UI does with those events
+
+- `tool_call { name, arguments, id? }` → a tool card (one-line summary; expand for arguments/result).
+  `tool_result { ok, result?, error?, duration_ms?, id? }` pairs by `id`, else by name against the latest
+  running call. A `write`/`edit` call carrying `old_string`/`new_string` (or a result containing a unified
+  diff) renders the diff view. Calls still running when `assistant_final` lands are marked failed.
+- `assistant_thinking { content }` (or `thinking`) → collapsed "Thought" row; closes when the answer or a
+  tool call starts or the final arrives.
+- `approval_request { action, reason?, id? }` → card with Approve/Deny; the UI replies
+  `approval_response { approved, reason?, access_token }` on the same socket.
+- `usage { prompt_tokens, completion_tokens, total_tokens?, cost_usd? }` (on `assistant_final` or as its own
+  event) → per-answer line and a session total chip.
+- Unknown event types are ignored; a connection that never sends these events renders exactly the Phase 2
+  transcript. No placeholder or invented values are shown.
+
+### E2E, as `web.zig` expects it
+
+- Pair with `payload.client_pub` = base64url raw X25519 public key (32 bytes).
+- `pairing_result.payload.e2e = { alg: "x25519-chacha20poly1305-v1", agent_pub }`.
+- `shared = X25519(client_secret, agent_pub)`, `key = SHA-256("webchannel-e2e-v1" || shared)`.
+- Payload: `{ algs, nonce, ciphertext }`, nonce 12 bytes, ChaCha20-Poly1305 (16-byte tag appended),
+  both base64url; plaintext is the JSON `{"content": "..."}`.
+- If the server returns no `e2e.agent_pub`, Settings says the connection stays plaintext.
+
+Verified live against the sandbox gateway (`node scripts/live-check.mjs --url wss://<host>/<ws-path> --e2e`):
+paired, `E2E negotiated with the server (e2e chip shown)`, answer arrived decrypted (`status=done`, no
+console errors). The model backend itself replied `An error occurred. Try again.` during that run — the
+transport and crypto worked end to end.
+
+### Mock triggers (smoke test)
+
+`spike/mock-webchannel-server.mjs` emits the Phase 3 events on demand so the smoke can verify the UI:
+
+- `/tools…` → two thinking deltas, a `shell` call/result, an `edit` call with a diff and result, an
+  answer whose `assistant_final` carries `usage`.
+- `/approve…` → `approval_request`; the stream resumes once `approval_response` arrives (recorded in
+  `stats().approvals`).
+- `payload.client_pub` at pair time negotiates the same X25519/ChaCha20-Poly1305 as `web.zig`.
+
+### Verification recorded for Phase 3 (2027-01-01)
+
+- `npx vitest run`: 8 files, 71 tests passed (reducers incl. tool/thinking/approval/usage, diff parser,
+  shortcuts, attachments, E2E interop against Node's OpenSSL X25519 + ChaCha20-Poly1305).
+- `npm run build` + `node scripts/smoke.mjs`: 18/18 steps passed — including tool cards, diff, thinking,
+  usage, approval_response, attachments, shortcut rebinding, manifest + active service worker, encrypted
+  streaming, screenshots and the offline shell; 0 console errors.
+- `node scripts/lighthouse.mjs`: Lighthouse 11 PWA category **1**, `installable-manifest` PASS,
+  `viewport` PASS.
+- Live: plain and `--e2e` checks against the sandbox gateway both `LIVE PASS`.

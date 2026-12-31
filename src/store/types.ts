@@ -9,6 +9,21 @@ export type ConnectionPhase =
   | 'disconnected'
   | 'error';
 
+export interface Attachment {
+  id: string;
+  name: string;
+  size: number;
+  mime: string;
+  text: string;
+}
+
+export interface UsageInfo {
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
+  costUsd?: number;
+}
+
 export interface UserRow {
   id: string;
   kind: 'user';
@@ -17,6 +32,9 @@ export interface UserRow {
   error?: string;
   requestId: string;
   createdAt: number;
+  attachments?: Attachment[];
+  /** Wire text when attachments are inlined; `text` stays the caption shown in the row. */
+  outgoing?: string;
 }
 
 export interface AnswerRow {
@@ -25,9 +43,46 @@ export interface AnswerRow {
   text: string;
   status: 'streaming' | 'done' | 'cancelled' | 'interrupted';
   createdAt: number;
+  usage?: UsageInfo;
 }
 
-export type Row = UserRow | AnswerRow;
+export type ToolStatus = 'running' | 'ok' | 'error';
+
+export interface ToolRow {
+  id: string;
+  kind: 'tool';
+  toolCallId?: string;
+  name: string;
+  arguments: Record<string, unknown>;
+  status: ToolStatus;
+  result?: unknown;
+  error?: string;
+  durationMs?: number;
+  createdAt: number;
+}
+
+export interface ThinkingRow {
+  id: string;
+  kind: 'thinking';
+  text: string;
+  status: 'streaming' | 'done';
+  createdAt: number;
+}
+
+export type ApprovalStatus = 'pending' | 'sent' | 'approved' | 'denied' | 'failed';
+
+export interface ApprovalRow {
+  id: string;
+  kind: 'approval';
+  approvalId?: string;
+  action: string;
+  reason?: string;
+  status: ApprovalStatus;
+  error?: string;
+  createdAt: number;
+}
+
+export type Row = UserRow | AnswerRow | ToolRow | ThinkingRow | ApprovalRow;
 
 export type SessionOrigin = 'local' | 'history';
 export type HistoryStatus = 'idle' | 'loading' | 'ready' | 'error';
@@ -43,6 +98,8 @@ export interface SessionState {
   pendingRequestId?: string;
   connection: ConnectionPhase;
   connectionError?: string;
+  e2e: 'off' | 'on' | 'unsupported';
+  usage?: UsageInfo;
   origin: SessionOrigin;
   harnessSessionId?: string;
   historyStatus: HistoryStatus;
@@ -78,6 +135,8 @@ export interface ModelsSummary {
 
 export type Overlay = 'palette' | 'settings' | 'drawer' | null;
 
+export type ShortcutMap = Record<string, string>;
+
 export interface AppState {
   endpoint: string;
   endpointValidated: boolean;
@@ -94,6 +153,8 @@ export interface AppState {
   serverSessions: ServerSessionInfo[];
   models: ModelsSummary | null;
   modelsError?: string;
+  e2e: boolean;
+  shortcuts: ShortcutMap;
 }
 
 export const DEFAULT_TITLE = 'New session';
@@ -108,6 +169,7 @@ export function createSession(id: string, now: number, title: string = DEFAULT_T
     streaming: false,
     stopping: false,
     connection: 'idle',
+    e2e: 'off',
     origin: 'local',
     historyStatus: 'idle',
   };
@@ -128,5 +190,7 @@ export function createInitialState(): AppState {
     shimStatus: 'off',
     serverSessions: [],
     models: null,
+    e2e: false,
+    shortcuts: {},
   };
 }

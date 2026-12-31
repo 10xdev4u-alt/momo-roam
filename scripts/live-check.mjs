@@ -35,6 +35,7 @@ function parseArgs(argv) {
     prompt: 'Reply with a haiku about sockets.',
     screenshot: path.join(root, 'docs', 'screenshots', 'live-desktop.png'),
     timeout: 90000,
+    e2e: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -43,6 +44,7 @@ function parseArgs(argv) {
     else if (a === '--prompt') args.prompt = argv[++i];
     else if (a === '--screenshot') args.screenshot = argv[++i];
     else if (a === '--timeout') args.timeout = Number(argv[++i]);
+    else if (a === '--e2e') args.e2e = true;
   }
   if (!args.url) throw new Error('pass --url ws://127.0.0.1:32123/ws-<secret>');
   return args;
@@ -108,6 +110,16 @@ try {
       `replayed ${replayedUsers} user / ${replayedAnswers} answer rows, title "${replayedTitle}": ${firstReplay.split('\n')[0]}`,
     );
     await page.screenshot({ path: args.screenshot.replace(/\.png$/, '-history.png') });
+  }
+
+  if (args.e2e) {
+    await page.keyboard.press('Control+,');
+    await page.getByTestId('settings-sheet').waitFor({ timeout: 5000 });
+    await page.getByTestId('e2e-on').click();
+    await page.keyboard.press('Escape');
+    await page.getByTestId('e2e-chip').waitFor({ timeout: 8000 });
+    await page.locator('.conn-chip', { hasText: 'Connected' }).waitFor({ timeout: 8000 });
+    console.log('E2E negotiated with the server (e2e chip shown)');
   }
 
   const composer = page.getByTestId('composer-input');
