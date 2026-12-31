@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { store, useAppState } from '../store/store';
 import { createNewSession } from '../lib/actions';
+import { openServerSession, refreshShimData } from '../lib/history';
 import { toggledTheme } from '../lib/theme';
 
 interface Command {
@@ -20,6 +21,8 @@ export function CommandPalette() {
   const sessions = useAppState((s) => s.sessions);
   const activeId = useAppState((s) => s.activeSessionId);
   const theme = useAppState((s) => s.theme);
+  const shimUrl = useAppState((s) => s.shimUrl);
+  const serverSessions = useAppState((s) => s.serverSessions);
   const [query, setQuery] = useState('');
   const [index, setIndex] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
@@ -34,6 +37,20 @@ export function CommandPalette() {
         hint: id === activeId ? 'current' : id,
         run: () => store.dispatch({ type: 'session/select', id }),
       }));
+
+    const serverCommands: Command[] = shimUrl
+      ? serverSessions
+          .filter((info) => !sessions[info.uiSessionId])
+          .map((info) => ({
+            id: `server-${info.sessionId}`,
+            group: 'On Momo',
+            label: info.uiSessionId,
+            hint: `${info.messageCount} msg`,
+            run: () => {
+              void openServerSession(info);
+            },
+          }))
+      : [];
 
     return [
       {
@@ -59,7 +76,21 @@ export function CommandPalette() {
           closePalette();
         },
       },
+      ...(shimUrl
+        ? [
+            {
+              id: 'refresh-history',
+              group: 'Session',
+              label: 'Refresh history & models',
+              hint: shimUrl,
+              run: () => {
+                void refreshShimData();
+              },
+            } satisfies Command,
+          ]
+        : []),
       ...switchCommands,
+      ...serverCommands,
       {
         id: 'toggle-theme',
         group: 'Appearance',
@@ -76,7 +107,7 @@ export function CommandPalette() {
         run: () => store.dispatch({ type: 'overlay/set', overlay: 'settings' }),
       },
     ];
-  }, [sessionOrder, sessions, activeId, theme]);
+  }, [sessionOrder, sessions, activeId, theme, shimUrl, serverSessions]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

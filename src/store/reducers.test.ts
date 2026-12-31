@@ -298,3 +298,157 @@ describe('sessions and persistence', () => {
     expect(restored!.drafts).toEqual({ a: 'kept' });
   });
 });
+
+describe('history shim state', () => {
+  const serverSession = {
+    sessionId: 'agent:main:web:direct:s-abc',
+    uiSessionId: 's-abc',
+    messageCount: 2,
+    firstMessageAt: '2026-12-31 04:43:31',
+    lastMessageAt: '2026-12-31 04:43:31',
+  };
+
+  it('stores the shim URL, server sessions and model summary', () => {
+    let state = reducer(base(), { type: 'shim/url-set', url: 'http://127.0.0.1:32124' });
+    expect(state.shimUrl).toBe('http://127.0.0.1:32124');
+    expect(state.shimStatus).toBe('loading');
+    state = apply(
+      state,
+      { type: 'shim/sessions', sessions: [serverSession] },
+      {
+        type: 'shim/models',
+        summary: {
+          defaultProvider: 'custom:http://127.0.0.1:8686/v1',
+          defaultModel: 'custom:http://127.0.0.1:8686/v1/upstage/solar-mini-4-5:free',
+          providers: [{ name: 'custom:http://127.0.0.1:8686/v1', hasKey: true }],
+        },
+      },
+      { type: 'shim/status', status: 'ready' },
+    );
+    expect(state.serverSessions).toEqual([serverSession]);
+    expect(state.models?.providers[0]).toEqual({ name: 'custom:http://127.0.0.1:8686/v1', hasKey: true });
+    expect(state.shimStatus).toBe('ready');
+
+    state = reducer(state, { type: 'shim/url-set', url: '' });
+    expect(state.shimUrl).toBe('');
+    expect(state.shimStatus).toBe('off');
+    expect(state.serverSessions).toEqual([]);
+    expect(state.models).toBeNull();
+  });
+
+  it('opens a server session and rebuilds the transcript from replayed messages', () => {
+    let state = reducer(base(), {
+      type: 'history/open',
+      uiSessionId: 's-abc',
+      harnessSessionId: serverSession.sessionId,
+      now: T0 + 100,
+    });
+    expect(state.activeSessionId).toBe('s-abc');
+    expect(state.sessions['s-abc']).toMatchObject({
+      origin: 'history',
+      harnessSessionId: 'agent:main:web:direct:s-abc',
+      historyStatus: 'loading',
+    });
+    expect(state.sessionOrder[0]).toBe('s-abc');
+
+    state = reducer(state, {
+      type: 'history/loaded',
+      sessionId: 's-abc',
+      messages: [
+        { role: 'user', content: 'One sentence: what model are you running on?', createdAt: '2026-12-31 04:43:31' },
+        { role: 'assistant', content: 'Solar Mini 4.5.', createdAt: '2026-12-31 04:43:32' },
+        { role: 'user', content: '   ', createdAt: '2026-12-31 04:43:33' },
+      ],
+      now: T0 + 200,
+    });
+    const loaded = state.sessions['s-abc'];
+    expect(loaded.historyStatus).toBe('ready');
+    expect(loaded.title).toBe('One sentence: what model are you running on?');
+    expect(loaded.rows.map((row) => row.kind)).toEqual(['user', 'answer']);
+    expect(loaded.rows.map((row) => row.text)).toEqual([
+      'One sentence: what model are you running on?',
+      'Solar Mini 4.5.',
+    ]);
+    expect(loaded.rows[0].kind === 'user' && loaded.rows[0].status).toBe('sent');
+    expect(loaded.rows[1].kind === 'answer' && loaded.rows[1].status).toBe('done');
+    expect(loaded.updatedAt).toBe(Date.parse('2026-12-31T04:43:32'));
+  });
+
+  it('reuses an existing session when reopening its server history', () => {
+    let state = apply(
+      base(),
+      { type: 'history/open', uiSessionId: 's-abc', harnessSessionId: serverSession.sessionId, now: T0 },
+      {
+        type: 'history/loaded',
+        sessionId: 's-abc',
+        messages: [{ role: 'user', content: 'First', createdAt: null }],
+        now: T0 + 10,
+      },
+      { type: 'session/select', id: 's1' },
+      { type: 'history/open', uiSessionId: 's-abc', harnessSessionId: serverSession.sessionId, now: T0 + 20 },
+    );
+    expect(state.activeSessionId).toBe('s-abc');
+    expect(state.sessionOrder.filter((id) => id === 's-abc')).toHaveLength(1);
+    expect(state.sessions['s-abc'].rows).toHaveLength(1);
+    expect(state.sessions['s-abc'].historyStatus).toBe('loading');
+  });
+
+  it('records a history load failure and lets a retry clear it', () => {
+    let state = apply(
+      base(),
+      { type: 'history/open', uiSessionId: 's-abc', harnessSessionId: serverSession.sessionId, now: T0 },
+      { type: 'history/failed', sessionId: 's-abc', error: 'momo CLI unavailable', now: T0 + 10 },
+    );
+    expect(state.sessions['s-abc'].historyStatus).toBe('error');
+    expect(state.sessions['s-abc'].historyError).toBe('momo CLI unavailable');
+    state = reducer(state, {
+      type: 'history/loaded',
+      sessionId: 's-abc',
+      messages: [{ role: 'assistant', content: 'Recovered', createdAt: null }],
+      now: T0 + 20,
+    });
+    expect(state.sessions['s-abc'].historyStatus).toBe('ready');
+    expect(state.sessions['s-abc'].historyError).toBeUndefined();
+    expect(state.sessions['s-abc'].rows).toHaveLength(1);
+  });
+
+  it('persists replayed history rows and the shim URL, but not live messages', () => {
+    let state = apply(
+      base(),
+      { type: 'shim/url-set', url: 'http://127.0.0.1:32124' },
+      { type: 'history/open', uiSessionId: 's-abc', harnessSessionId: serverSession.sessionId, now: T0 },
+      {
+        type: 'history/loaded',
+        sessionId: 's-abc',
+        messages: [
+          { role: 'user', content: 'Replayed question', createdAt: '2026-12-31 04:43:31' },
+          { role: 'assistant', content: 'Replayed answer', createdAt: '2026-12-31 04:43:32' },
+        ],
+        now: T0 + 10,
+      },
+      { type: 'message/send', sessionId: 's1', text: 'live only', requestId: 'r1', rowId: 'u1', now: T0 + 20 },
+    );
+    const persisted = serialize(state);
+    expect(persisted.shimUrl).toBe('http://127.0.0.1:32124');
+    expect(persisted.sessions.find((s) => s.id === 's1')?.rows).toBeUndefined();
+    const historyEntry = persisted.sessions.find((s) => s.id === 's-abc');
+    expect(historyEntry).toMatchObject({
+      origin: 'history',
+      harnessSessionId: 'agent:main:web:direct:s-abc',
+    });
+    expect(historyEntry?.rows).toHaveLength(2);
+
+    const restored = deserialize(JSON.parse(JSON.stringify(persisted)));
+    expect(restored).not.toBeNull();
+    expect(restored!.shimUrl).toBe('http://127.0.0.1:32124');
+    expect(restored!.shimStatus).toBe('loading');
+    expect(restored!.sessions['s-abc'].origin).toBe('history');
+    expect(restored!.sessions['s-abc'].harnessSessionId).toBe('agent:main:web:direct:s-abc');
+    expect(restored!.sessions['s-abc'].historyStatus).toBe('ready');
+    expect(restored!.sessions['s-abc'].rows.map((row) => row.text)).toEqual([
+      'Replayed question',
+      'Replayed answer',
+    ]);
+    expect(restored!.sessions.s1.rows).toEqual([]);
+  });
+});

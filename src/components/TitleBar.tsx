@@ -4,6 +4,7 @@ import { SearchIcon } from '@earendil-works/elanor-icons-react/search';
 import { store, useAppState } from '../store/store';
 import { connectionLabel } from '../lib/format';
 import { isMacPlatform } from '../lib/theme';
+import { shortModelName } from '../history/shim';
 
 export function TitleBar() {
   const title = useAppState((s) =>
@@ -15,6 +16,7 @@ export function TitleBar() {
   const connectionError = useAppState((s) =>
     s.activeSessionId ? s.sessions[s.activeSessionId]?.connectionError : undefined,
   );
+  const defaultModel = useAppState((s) => s.models?.defaultModel ?? '');
   const modKey = isMacPlatform() ? '⌘' : 'Ctrl+';
 
   return (
@@ -30,6 +32,11 @@ export function TitleBar() {
         {title}
       </h1>
       <div className="titlebar-right">
+        {defaultModel && (
+          <span className="model-chip" data-testid="model-chip" title={defaultModel}>
+            {shortModelName(defaultModel)}
+          </span>
+        )}
         <span
           className="conn-chip"
           data-state={connection}

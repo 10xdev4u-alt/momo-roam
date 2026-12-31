@@ -3,10 +3,12 @@
 //
 //   nullclaw gateway &   # or `momo gateway`
 //   node scripts/live-check.mjs --url ws://127.0.0.1:32123/ws-<secret> \
+//        [--shim http://127.0.0.1:32124] \
 //        [--prompt "Reply with a haiku about sockets"] [--screenshot docs/screenshots/live-desktop.png]
 //
 // Pairs from a fresh browser, sends one message through the composer, waits for the
 // final answer and reports chunk-derived text vs final text and elapsed time.
+// With --shim it also replays a saved session from the history shim and continues it on the wire.
 import { createServer } from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -29,6 +31,7 @@ const MIME = {
 function parseArgs(argv) {
   const args = {
     url: process.env.MOMO_WS_URL || '',
+    shim: process.env.MOMO_ROAM_SHIM_URL || '',
     prompt: 'Reply with a haiku about sockets.',
     screenshot: path.join(root, 'docs', 'screenshots', 'live-desktop.png'),
     timeout: 90000,
@@ -36,6 +39,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--url') args.url = argv[++i];
+    else if (a === '--shim') args.shim = argv[++i];
     else if (a === '--prompt') args.prompt = argv[++i];
     else if (a === '--screenshot') args.screenshot = argv[++i];
     else if (a === '--timeout') args.timeout = Number(argv[++i]);
@@ -80,19 +84,43 @@ const started = Date.now();
 try {
   await page.goto(staticServer.url);
   await page.getByLabel('WebSocket endpoint').fill(args.url);
+  if (args.shim) await page.getByLabel(/History shim/).fill(args.shim);
   await page.getByRole('button', { name: 'Connect' }).click();
   await page.locator('.conn-chip', { hasText: 'Connected' }).waitFor({ timeout: 15000 });
   console.log(`paired in ${Date.now() - started} ms`);
 
+  if (args.shim) {
+    await page.getByTestId('model-chip').waitFor({ timeout: 15000 });
+    const model = await page.getByTestId('model-chip').innerText();
+    console.log(`model chip: ${model}`);
+    const serverRow = page.locator('[data-testid="server-session-row"]').first();
+    await serverRow.waitFor({ timeout: 15000 });
+    const serverRows = await page.locator('[data-testid="server-session-row"]').count();
+    console.log(`shim listed ${serverRows} saved session(s); opening "${(await serverRow.innerText()).trim()}"`);
+    await serverRow.click();
+    await page.locator('[data-testid="row-user"]').first().waitFor({ timeout: 15000 });
+    await page.locator('[data-testid="row-answer"]').first().waitFor({ timeout: 15000 });
+    const replayedUsers = await page.locator('[data-testid="row-user"]').count();
+    const replayedAnswers = await page.locator('[data-testid="row-answer"]').count();
+    const replayedTitle = await page.locator('.titlebar-title').innerText();
+    const firstReplay = await page.locator('[data-testid="row-user"]').first().innerText();
+    console.log(
+      `replayed ${replayedUsers} user / ${replayedAnswers} answer rows, title "${replayedTitle}": ${firstReplay.split('\n')[0]}`,
+    );
+    await page.screenshot({ path: args.screenshot.replace(/\.png$/, '-history.png') });
+  }
+
   const composer = page.getByTestId('composer-input');
+  const answersBefore = await page.locator('[data-testid="row-answer"]').count();
   await composer.fill(args.prompt);
   await composer.press('Enter');
   await page.waitForFunction(
-    () => {
-      const row = document.querySelector('[data-testid="row-answer"]');
-      return row && row.getAttribute('data-status') !== 'streaming';
+    (before) => {
+      const rows = [...document.querySelectorAll('[data-testid="row-answer"]')];
+      const last = rows[rows.length - 1];
+      return rows.length > before && last && last.getAttribute('data-status') !== 'streaming';
     },
-    undefined,
+    answersBefore,
     { timeout: args.timeout },
   );
   const status = await page.locator('[data-testid="row-answer"]').last().getAttribute('data-status');

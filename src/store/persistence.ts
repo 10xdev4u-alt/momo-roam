@@ -1,6 +1,7 @@
 import {
   DEFAULT_TITLE,
   type AppState,
+  type Row,
   type SessionState,
   type ThemePref,
 } from './types';
@@ -12,6 +13,9 @@ export interface PersistedSession {
   title: string;
   createdAt: number;
   updatedAt: number;
+  origin?: 'history';
+  harnessSessionId?: string;
+  rows?: Row[];
 }
 
 export interface PersistedState {
@@ -21,11 +25,22 @@ export interface PersistedState {
   activeSessionId: string | null;
   theme: ThemePref;
   drafts: Record<string, string>;
+  shimUrl?: string;
+}
+
+function persistedRows(session: SessionState): Row[] | undefined {
+  if (session.origin !== 'history' || session.rows.length === 0) return undefined;
+  return session.rows.map((row) =>
+    row.kind === 'user'
+      ? { ...row, status: row.status === 'failed' ? 'failed' : 'sent' }
+      : { ...row, status: row.status === 'streaming' ? 'done' : row.status },
+  );
 }
 
 /**
- * Sessions, titles, the endpoint, the theme and drafts survive a reload.
- * Messages are ephemeral: the wire has no history replay yet.
+ * Sessions, titles, the endpoint, the theme, drafts and the history shim URL survive a reload.
+ * Replayed history rows are cached for history-origin sessions; live-only sessions stay ephemeral
+ * until the harness persists them.
  */
 export function serialize(state: AppState): PersistedState {
   return {
@@ -34,15 +49,57 @@ export function serialize(state: AppState): PersistedState {
     sessions: state.sessionOrder
       .map((id) => state.sessions[id])
       .filter((session): session is SessionState => Boolean(session))
-      .map(({ id, title, createdAt, updatedAt }) => ({ id, title, createdAt, updatedAt })),
+      .map((session) => {
+        const entry: PersistedSession = {
+          id: session.id,
+          title: session.title,
+          createdAt: session.createdAt,
+          updatedAt: session.updatedAt,
+        };
+        if (session.origin === 'history') {
+          entry.origin = 'history';
+          if (session.harnessSessionId) entry.harnessSessionId = session.harnessSessionId;
+          const rows = persistedRows(session);
+          if (rows) entry.rows = rows;
+        }
+        return entry;
+      }),
     activeSessionId: state.activeSessionId,
     theme: state.theme,
     drafts: state.drafts,
+    shimUrl: state.shimUrl || undefined,
   };
 }
 
 function isTheme(value: unknown): value is ThemePref {
   return value === 'system' || value === 'light' || value === 'dark';
+}
+
+function readRows(raw: unknown): Row[] {
+  if (!Array.isArray(raw)) return [];
+  const rows: Row[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const row = entry as Record<string, unknown>;
+    if (typeof row.id !== 'string' || typeof row.text !== 'string') continue;
+    const createdAt = typeof row.createdAt === 'number' ? row.createdAt : Date.now();
+    if (row.kind === 'user') {
+      rows.push({
+        id: row.id,
+        kind: 'user',
+        text: row.text,
+        status: row.status === 'failed' ? 'failed' : 'sent',
+        error: typeof row.error === 'string' ? row.error : undefined,
+        requestId: typeof row.requestId === 'string' ? row.requestId : `history-${row.id}`,
+        createdAt,
+      });
+    } else if (row.kind === 'answer') {
+      const status =
+        row.status === 'cancelled' || row.status === 'interrupted' ? row.status : ('done' as const);
+      rows.push({ id: row.id, kind: 'answer', text: row.text, status, createdAt });
+    }
+  }
+  return rows;
 }
 
 /** Defensive read: anything malformed is dropped instead of breaking boot. */
@@ -51,6 +108,7 @@ export function deserialize(raw: unknown): AppState | null {
   const obj = raw as Record<string, unknown>;
   if (obj.v !== 1) return null;
   const endpoint = typeof obj.endpoint === 'string' ? obj.endpoint : '';
+  const shimUrl = typeof obj.shimUrl === 'string' ? obj.shimUrl : '';
   const sessionOrder: string[] = [];
   const sessions: Record<string, SessionState> = {};
   if (Array.isArray(obj.sessions)) {
@@ -60,15 +118,20 @@ export function deserialize(raw: unknown): AppState | null {
       if (typeof s.id !== 'string' || s.id.length === 0 || sessions[s.id]) continue;
       const createdAt = typeof s.createdAt === 'number' ? s.createdAt : Date.now();
       const updatedAt = typeof s.updatedAt === 'number' ? s.updatedAt : createdAt;
+      const origin = s.origin === 'history' ? ('history' as const) : ('local' as const);
+      const rows = origin === 'history' ? readRows(s.rows) : [];
       sessions[s.id] = {
         id: s.id,
         title: typeof s.title === 'string' && s.title ? s.title : DEFAULT_TITLE,
         createdAt,
         updatedAt,
-        rows: [],
+        rows,
         streaming: false,
         stopping: false,
         connection: 'idle',
+        origin,
+        harnessSessionId: typeof s.harnessSessionId === 'string' ? s.harnessSessionId : undefined,
+        historyStatus: origin === 'history' ? (rows.length > 0 ? 'ready' : 'idle') : 'idle',
       };
       sessionOrder.push(s.id);
     }
@@ -93,5 +156,9 @@ export function deserialize(raw: unknown): AppState | null {
     theme: isTheme(obj.theme) ? obj.theme : 'system',
     drafts,
     overlay: null,
+    shimUrl,
+    shimStatus: shimUrl ? 'loading' : 'off',
+    serverSessions: [],
+    models: null,
   };
 }

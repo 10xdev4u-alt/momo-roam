@@ -3,13 +3,18 @@ import {
   type AnswerRow,
   type AppState,
   type ConnectionPhase,
+  type HistoryMessage,
+  type ModelsSummary,
   type Overlay,
   type Row,
+  type ServerSessionInfo,
   type SessionState,
+  type ShimStatus,
   type ThemePref,
   type UserRow,
   createSession,
 } from './types';
+import { parseHistoryTime } from '../history/shim';
 
 export type Action =
   | { type: 'hydrate'; state: AppState }
@@ -29,7 +34,14 @@ export type Action =
   | { type: 'message/stopSent'; sessionId: string; now: number }
   | { type: 'message/stopSettled'; sessionId: string; now: number }
   | { type: 'overlay/set'; overlay: Overlay }
-  | { type: 'theme/set'; theme: ThemePref };
+  | { type: 'theme/set'; theme: ThemePref }
+  | { type: 'shim/url-set'; url: string }
+  | { type: 'shim/status'; status: ShimStatus; error?: string }
+  | { type: 'shim/sessions'; sessions: ServerSessionInfo[] }
+  | { type: 'shim/models'; summary?: ModelsSummary | null; error?: string }
+  | { type: 'history/open'; uiSessionId: string; harnessSessionId: string; now: number }
+  | { type: 'history/loaded'; sessionId: string; messages: HistoryMessage[]; now: number }
+  | { type: 'history/failed'; sessionId: string; error: string; now: number };
 
 export function deriveTitle(text: string): string {
   const firstLine = text.trim().split(/\r?\n/)[0] ?? '';
@@ -305,6 +317,93 @@ export function reducer(state: AppState, action: Action): AppState {
     case 'theme/set':
       return { ...state, theme: action.theme };
 
+    case 'shim/url-set': {
+      if (action.url === state.shimUrl) return state;
+      return {
+        ...state,
+        shimUrl: action.url,
+        shimStatus: action.url ? 'loading' : 'off',
+        shimError: undefined,
+        serverSessions: action.url ? state.serverSessions : [],
+        models: action.url ? state.models : null,
+        modelsError: action.url ? state.modelsError : undefined,
+      };
+    }
+
+    case 'shim/status':
+      return { ...state, shimStatus: action.status, shimError: action.error };
+
+    case 'shim/sessions':
+      return { ...state, serverSessions: action.sessions };
+
+    case 'shim/models':
+      return {
+        ...state,
+        models: action.summary ?? null,
+        modelsError: action.summary ? undefined : action.error,
+      };
+
+    case 'history/open': {
+      const existing = state.sessions[action.uiSessionId];
+      if (existing) {
+        return {
+          ...state,
+          sessions: {
+            ...state.sessions,
+            [action.uiSessionId]: {
+              ...existing,
+              origin: 'history',
+              harnessSessionId: action.harnessSessionId,
+              historyStatus: 'loading',
+              historyError: undefined,
+            },
+          },
+          activeSessionId: action.uiSessionId,
+          overlay: null,
+        };
+      }
+      const session: SessionState = {
+        ...createSession(action.uiSessionId, action.now),
+        origin: 'history',
+        harnessSessionId: action.harnessSessionId,
+        historyStatus: 'loading',
+      };
+      return {
+        ...state,
+        sessions: { ...state.sessions, [action.uiSessionId]: session },
+        sessionOrder: [action.uiSessionId, ...state.sessionOrder.filter((id) => id !== action.uiSessionId)],
+        activeSessionId: action.uiSessionId,
+        overlay: null,
+      };
+    }
+
+    case 'history/loaded':
+      return patchSession(state, action.sessionId, (session) => {
+        const built = buildHistoryRows(action.messages, action.now);
+        const title =
+          session.title && session.title !== DEFAULT_TITLE ? session.title : (built.title ?? session.title);
+        const updatedAt = built.rows.length > 0 ? built.rows[built.rows.length - 1].createdAt : action.now;
+        return {
+          ...session,
+          rows: built.rows,
+          title,
+          updatedAt,
+          streaming: false,
+          stopping: false,
+          pendingRequestId: undefined,
+          historyStatus: 'ready',
+          historyError: undefined,
+        };
+      });
+
+    case 'history/failed':
+      return patchSession(state, action.sessionId, (session) => ({
+        ...session,
+        historyStatus: 'error',
+        historyError: action.error,
+        updatedAt: action.now,
+      }));
+
     default:
       return state;
   }
@@ -312,4 +411,30 @@ export function reducer(state: AppState, action: Action): AppState {
 
 export function openAnswer(session: SessionState | undefined): AnswerRow | undefined {
   return session ? findOpenAnswer(session.rows) : undefined;
+}
+
+function buildHistoryRows(messages: HistoryMessage[], now: number): { rows: Row[]; title: string | null } {
+  const rows: Row[] = [];
+  let title: string | null = null;
+  messages.forEach((message, index) => {
+    const text = message.content;
+    if (typeof text !== 'string' || text.trim().length === 0) return;
+    const createdAt = parseHistoryTime(message.createdAt, now);
+    if (message.role === 'user') {
+      rows.push({
+        id: `h-${index}`,
+        kind: 'user',
+        text,
+        status: 'sent',
+        requestId: `history-${index}`,
+        createdAt,
+      });
+      if (title === null) title = deriveTitle(text);
+      return;
+    }
+    if (message.role === 'assistant') {
+      rows.push({ id: `h-${index}`, kind: 'answer', text, status: 'done', createdAt });
+    }
+  });
+  return { rows, title };
 }

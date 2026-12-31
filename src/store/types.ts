@@ -29,6 +29,9 @@ export interface AnswerRow {
 
 export type Row = UserRow | AnswerRow;
 
+export type SessionOrigin = 'local' | 'history';
+export type HistoryStatus = 'idle' | 'loading' | 'ready' | 'error';
+
 export interface SessionState {
   id: string;
   title: string;
@@ -40,6 +43,37 @@ export interface SessionState {
   pendingRequestId?: string;
   connection: ConnectionPhase;
   connectionError?: string;
+  origin: SessionOrigin;
+  harnessSessionId?: string;
+  historyStatus: HistoryStatus;
+  historyError?: string;
+}
+
+export type ShimStatus = 'off' | 'loading' | 'ready' | 'error';
+
+export interface ServerSessionInfo {
+  sessionId: string;
+  uiSessionId: string;
+  messageCount: number;
+  firstMessageAt: string | null;
+  lastMessageAt: string | null;
+}
+
+export interface HistoryMessage {
+  role: string;
+  content: string;
+  createdAt: string | null;
+}
+
+export interface ModelProviderInfo {
+  name: string;
+  hasKey: boolean;
+}
+
+export interface ModelsSummary {
+  defaultProvider: string;
+  defaultModel: string;
+  providers: ModelProviderInfo[];
 }
 
 export type Overlay = 'palette' | 'settings' | 'drawer' | null;
@@ -54,6 +88,12 @@ export interface AppState {
   theme: ThemePref;
   drafts: Record<string, string>;
   overlay: Overlay;
+  shimUrl: string;
+  shimStatus: ShimStatus;
+  shimError?: string;
+  serverSessions: ServerSessionInfo[];
+  models: ModelsSummary | null;
+  modelsError?: string;
 }
 
 export const DEFAULT_TITLE = 'New session';
@@ -68,6 +108,8 @@ export function createSession(id: string, now: number, title: string = DEFAULT_T
     streaming: false,
     stopping: false,
     connection: 'idle',
+    origin: 'local',
+    historyStatus: 'idle',
   };
 }
 
@@ -82,5 +124,9 @@ export function createInitialState(): AppState {
     theme: 'system',
     drafts: {},
     overlay: null,
+    shimUrl: '',
+    shimStatus: 'off',
+    serverSessions: [],
+    models: null,
   };
 }

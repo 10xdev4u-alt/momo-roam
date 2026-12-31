@@ -980,3 +980,121 @@ textarea {
   cursor: pointer;
   padding: 0;
 }
+
+/* ── History shim: rail section, model chip, settings ───────────────── */
+
+.rail-section {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-top: 0.75rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--hairline);
+}
+
+.rail-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 0.5rem 0.25rem;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--semantic-color-text-secondary);
+}
+
+.rail-section-count {
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+.rail-hint {
+  margin: 0;
+  padding: 0.35rem 0.5rem;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  font-size: 0.75rem;
+  color: var(--semantic-color-text-secondary);
+}
+
+.rail-hint-negative {
+  color: var(--semantic-color-text-negative);
+  cursor: pointer;
+}
+
+.server-row {
+  border: 0;
+  background: transparent;
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.server-row .session-title {
+  font-family: 'Niphra Mono', ui-monospace, monospace;
+  font-size: 0.75rem;
+}
+
+.model-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 12rem;
+  padding: 0.2rem 0.5rem;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-m);
+  font-family: 'Niphra Mono', ui-monospace, monospace;
+  font-size: 0.6875rem;
+  color: var(--semantic-color-text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sheet-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin-top: 0.5rem;
+}
+
+.sheet-field label {
+  font-size: 0.75rem;
+  color: var(--semantic-color-text-secondary);
+}
+
+.sheet-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.sheet-error {
+  color: var(--semantic-color-text-negative);
+}
+
+.model-provider-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  font-size: 0.75rem;
+  color: var(--semantic-color-text-secondary);
+}
+
+.model-provider-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+@media (max-width: 47.999rem) {
+  .model-chip {
+    display: none;
+  }
+}
