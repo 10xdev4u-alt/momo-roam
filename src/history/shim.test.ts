@@ -7,10 +7,12 @@ import {
 } from './shim';
 
 describe('shim helpers', () => {
-  it('normalizes shim URLs to an origin', () => {
+  it('normalizes shim URLs and keeps a base path', () => {
     expect(normalizeShimUrl('127.0.0.1:32124')).toBe('http://127.0.0.1:32124');
     expect(normalizeShimUrl('http://127.0.0.1:32124/')).toBe('http://127.0.0.1:32124');
-    expect(normalizeShimUrl('https://shim.example.test/base')).toBe('https://shim.example.test');
+    expect(normalizeShimUrl('https://shim.example.test/base')).toBe('https://shim.example.test/base');
+    expect(normalizeShimUrl('https://shim.example.test/base/')).toBe('https://shim.example.test/base');
+    expect(normalizeShimUrl('https://shim.example.test/base?x=1')).toBe('https://shim.example.test/base');
     expect(normalizeShimUrl('')).toBeNull();
     expect(normalizeShimUrl('ftp://example.test')).toBeNull();
   });

@@ -90,7 +90,7 @@ nothing is faked. `spike/mock-webchannel-server.mjs` emits them for the smoke te
 
 ```sh
 npm install
-npm run dev            # http://127.0.0.1:5173
+npm run dev            # http://127.0.0.1:5173/momo-roam/
 ```
 
 Pair with a running Momo/NullClaw gateway: put its web channel URL from `~/.nullclaw/config.json`
@@ -116,8 +116,27 @@ Production build is static-only:
 
 ```sh
 npm run build          # tsc --noEmit && vite build → dist/
-npm run preview        # serves dist/ with SPA fallback
+npm run preview        # serves dist/ with SPA fallback at http://127.0.0.1:4173/momo-roam/
 ```
+
+The build is rooted at `/momo-roam/` — Vite `base`, the router basename, the service-worker scope and
+the manifest `start_url`/`scope` all carry it — so the same `dist/` serves the app from
+`https://momo.iac.indevs.in/momo-roam/` without path rewriting in front of it. The static server in
+front of `dist/` must expose its files under `/momo-roam/…` and answer `/momo-roam/s/<id>` deep links
+with `index.html`.
+
+### Published at momo.iac.indevs.in/momo-roam
+
+- Cloudflare tunnel `momo.iac.indevs.in` ingress on the sandbox: `^/ws-<secret>` → Momo web channel
+  `127.0.0.1:32123`, `^/momo-roam-shim` → history shim `127.0.0.1:32124`, `^/momo-roam(/|$)` → static
+  `127.0.0.1:8080`, everything else → Pi Roam `127.0.0.1:8799`.
+- Pair with `wss://momo.iac.indevs.in/ws-b389340801efade9` and set the history shim to
+  `https://momo.iac.indevs.in/momo-roam-shim` (run the shim loopback-only with
+  `node server/shim.mjs --port 32124 --base /momo-roam-shim`; `--base` strips the prefix before
+  routing `/health`, `/sessions`, `/history`, `/models`).
+- The shim stays loopback-only, so the deployed page reaches it through the tunnel path rule rather
+  than through `ssh -N -L 32124:127.0.0.1:32124`: Chromium blocks a public HTTPS origin from fetching a
+  loopback address (`Permission was denied for this request to access the loopback address space`).
 
 ## Scripts
 

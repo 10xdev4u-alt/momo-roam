@@ -7,6 +7,7 @@ import { toggledTheme } from './lib/theme';
 import { createNewSession } from './lib/actions';
 import { transport } from './transport/instance';
 import { applyTheme } from './lib/theme';
+import { stripBase, withBase } from './lib/base';
 import { refreshShimData } from './lib/history';
 import { PairScreen } from './components/PairScreen';
 import { Sidebar } from './components/Sidebar';
@@ -18,8 +19,9 @@ import { SettingsSheet } from './components/SettingsSheet';
 
 function syncFromLocation(): void {
   const { pathname, search } = window.location;
+  const local = stripBase(pathname);
   const state = store.getState();
-  const match = pathname.match(/^\/s\/([^/]+)$/);
+  const match = local.match(/^\/s\/([^/]+)$/);
   if (match) {
     const id = decodeURIComponent(match[1]);
     if (state.sessions[id] && state.activeSessionId !== id) {
@@ -61,7 +63,7 @@ export function App() {
   useEffect(() => {
     if (!endpointValidated) return;
     const url = new URL(window.location.href);
-    url.pathname = activeId ? `/s/${encodeURIComponent(activeId)}` : '/';
+    url.pathname = withBase(activeId ? `/s/${encodeURIComponent(activeId)}` : '/');
     if (overlay === 'settings') url.searchParams.set('modal', 'settings');
     else url.searchParams.delete('modal');
     const next = `${url.pathname}${url.search}`;

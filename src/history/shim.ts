@@ -61,7 +61,7 @@ async function getJson<T>(url: string): Promise<T> {
   }
 }
 
-/** Accept `host:port` or `http(s)://…`; returns an origin with no trailing slash, or null. */
+/** Accept `host:port` or `http(s)://…[/base]`; returns a base URL with no trailing slash, or null. */
 export function normalizeShimUrl(input: string): string | null {
   const trimmed = input.trim();
   if (!trimmed) return null;
@@ -71,7 +71,8 @@ export function normalizeShimUrl(input: string): string | null {
     const url = new URL(withScheme);
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
     if (!url.hostname) return null;
-    return `${url.protocol}//${url.host}`;
+    const pathname = url.pathname.replace(/\/+$/, '');
+    return `${url.protocol}//${url.host}${pathname}`;
   } catch {
     return null;
   }

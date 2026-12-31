@@ -1,6 +1,7 @@
 // Momo Roam service worker — shell only. It caches the built page shell and static
 // assets so the app starts offline; it never caches API or conversation data.
 const VERSION = 'momo-roam-shell-v1';
+const BASE = __BASE__;
 const SHELL_ASSETS = __SHELL_ASSETS__;
 
 self.addEventListener('install', (event) => {
@@ -32,8 +33,9 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
+  const local = url.pathname.startsWith(BASE) ? `/${url.pathname.slice(BASE.length)}` : url.pathname;
   // Data routes never go through the shell cache.
-  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/history') || url.pathname.startsWith('/sessions') || url.pathname.startsWith('/models')) {
+  if (local.startsWith('/api/') || local.startsWith('/history') || local.startsWith('/sessions') || local.startsWith('/models')) {
     return;
   }
 
@@ -43,11 +45,11 @@ self.addEventListener('fetch', (event) => {
         .then((response) => {
           if (response.ok) {
             const copy = response.clone();
-            caches.open(VERSION).then((cache) => cache.put('/', copy));
+            caches.open(VERSION).then((cache) => cache.put(BASE, copy));
           }
           return response;
         })
-        .catch(() => caches.match('/')),
+        .catch(() => caches.match(BASE)),
     );
     return;
   }
@@ -56,7 +58,7 @@ self.addEventListener('fetch', (event) => {
     caches.match(request).then((hit) => {
       if (hit) return hit;
       return fetch(request).then((response) => {
-        if (response.ok && (url.pathname.startsWith('/assets/') || url.pathname.startsWith('/icons/') || url.pathname === '/manifest.webmanifest')) {
+        if (response.ok && (local.startsWith('/assets/') || local.startsWith('/icons/') || local === '/manifest.webmanifest')) {
           const copy = response.clone();
           caches.open(VERSION).then((cache) => cache.put(request, copy));
         }

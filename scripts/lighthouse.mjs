@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(root, 'dist');
+const BASE_PATH = '/momo-roam/';
 const outArgIndex = process.argv.indexOf('--out');
 const outPath = outArgIndex > 0 ? process.argv[outArgIndex + 1] : path.join(root, '.lighthouse-report.json');
 
@@ -32,7 +33,13 @@ const MIME = {
 function startStatic(dir) {
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
-    let filePath = path.join(dir, decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname));
+    if (!url.pathname.startsWith(BASE_PATH)) {
+      res.writeHead(404);
+      res.end('not found');
+      return;
+    }
+    const local = url.pathname.slice(BASE_PATH.length);
+    let filePath = path.join(dir, decodeURIComponent(local === '' ? 'index.html' : local));
     const info = await stat(filePath).catch(() => null);
     if (!info || info.isDirectory()) filePath = path.join(dir, 'index.html');
     try {
@@ -46,7 +53,7 @@ function startStatic(dir) {
   });
   return new Promise((resolve) => {
     server.listen(0, '127.0.0.1', () => {
-      resolve({ server, url: `http://127.0.0.1:${server.address().port}` });
+      resolve({ server, url: `http://127.0.0.1:${server.address().port}${BASE_PATH}` });
     });
   });
 }
