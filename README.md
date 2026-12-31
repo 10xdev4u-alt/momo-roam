@@ -3,8 +3,9 @@
 A Roam-like web UI for **Momo** (the NullClaw agent harness): pair with a Momo web channel, keep several
 sessions side by side, and read streamed answers in a quiet, Pi-style transcript.
 
-This repository holds **Phase 0** (protocol spike, `spike/`, findings in [`docs/protocol.md`](docs/protocol.md))
-and **Phase 1** (the chat MVP in `src/`).
+This repository holds **Phase 0** (protocol spike, `spike/`, findings in [`docs/protocol.md`](docs/protocol.md)),
+**Phase 1** (the chat MVP in `src/`) and **Phase 2** (saved sessions, transcript replay and the model list
+through the CLI-backed history shim in `server/shim.mjs`).
 
 ![Desktop, light](docs/screenshots/desktop-light.png)
 
@@ -28,8 +29,19 @@ and **Phase 1** (the chat MVP in `src/`).
 - **Pi palette and typography** — `@earendil-works/design-tokens` (`pi.css`), Niphra Sans/Mono from
   `@earendil-works/elanor-fonts`, Elanor components and icons.
 
-Out of scope for now (needs wire events Momo does not emit yet): history replay, tool cards, approvals,
-model/agent lists, server-side session list. See `docs/protocol.md` §"What the protocol does not give the UI".
+## What is in Phase 2
+
+- **History shim** — `server/shim.mjs` (Node, no dependencies) fronts the store Momo already exposes through
+  `momo history list --json`, `momo history show <id> --json` and `momo models summary --json`. No Zig change,
+  no restart of the running harness.
+- **Saved sessions in the rail** — an **On Momo** section lists saved sessions from the shim; opening one
+  replays its transcript and reuses the derived web session id so the conversation continues on the wire.
+- **Model chip** — the title bar shows the default model from `momo models summary`; Settings lists the
+  provider and whether a key is configured.
+- **Persistence** — replayed histories and the shim URL survive a reload; live-only sessions stay ephemeral.
+
+Out of scope for now (needs wire events Momo does not emit yet): tool cards, approvals, agents list.
+See `docs/protocol.md` §"Phase 2" for the decision and the live verification.
 
 ## Run it
 
@@ -41,6 +53,14 @@ npm run dev            # http://127.0.0.1:5173
 Pair with a running Momo/NullClaw gateway: put its web channel URL from `~/.nullclaw/config.json`
 (`channels.web.accounts.default.path`, e.g. `ws://127.0.0.1:32123/ws-7974bfa467f70874`) into the endpoint
 field and press **Connect**. The pairing code can be left empty on loopback; relay/token modes need it.
+
+Start the history shim next to Momo (loopback by default; reads the same session store):
+
+```sh
+node server/shim.mjs --port 32124 --momo momo
+```
+
+Then put `http://127.0.0.1:32124` in the pair screen's **History shim** field (or Settings).
 
 No Momo running? Use the mock:
 
@@ -68,6 +88,7 @@ npm run preview        # serves dist/ with SPA fallback
 | `npm run spike -- --url ws://127.0.0.1:32199/ws-mock` | Phase 0 probe (pair, send, delta==final, two sessions, `/stop`) |
 | `npm run smoke` | Playwright/Chromium smoke of the built app against the mock (needs `npm run build`) |
 | `node scripts/live-check.mjs --url ws://127.0.0.1:32123/ws-<secret>` | Pair + one real answer in the browser against a real Momo channel |
+| `node scripts/live-check.mjs --url … --shim http://127.0.0.1:32124` | Also replays a saved session from the shim and continues it |
 
 The smoke writes `docs/screenshots/{desktop,mobile}-{light,dark}.png` and `mobile-drawer-dark.png`.
 
@@ -78,6 +99,9 @@ src/
   protocol/envelope.ts        WebChannel v1 envelope shapes, parse/build, endpoint normalisation
   transport/session-socket.ts one WebSocket: pair, queue sends, chunk/final/error events
   transport/transport.ts      socket per session (max 3), shared in-memory token, reconnect backoff
+  history/shim.ts             history shim client (sessions, history, models) and URL/time helpers
+  lib/history.ts              shim refresh, history open/load actions
+server/shim.mjs               read-only HTTP front over `momo history …` / `momo models summary`
   store/types.ts              AppState, SessionState, Row
   store/reducers.ts           pure reducer: send / chunk / final / refused / retry / stop / interrupted
   store/persistence.ts        localStorage ⇄ state (sessions, titles, endpoint, theme, drafts)

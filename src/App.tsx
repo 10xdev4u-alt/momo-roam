@@ -4,6 +4,7 @@ import { engines } from './markdown/engines';
 import { newId, store, useAppState } from './store/store';
 import { transport } from './transport/instance';
 import { applyTheme } from './lib/theme';
+import { refreshShimData } from './lib/history';
 import { PairScreen } from './components/PairScreen';
 import { Sidebar } from './components/Sidebar';
 import { TitleBar } from './components/TitleBar';
@@ -34,11 +35,17 @@ export function App() {
   const activeId = useAppState((s) => s.activeSessionId);
   const overlay = useAppState((s) => s.overlay);
   const theme = useAppState((s) => s.theme);
+  const shimUrl = useAppState((s) => s.shimUrl);
   const previousEndpoint = useRef(endpoint);
 
   useEffect(() => {
     applyTheme(theme);
   }, [theme]);
+
+  useEffect(() => {
+    if (!endpointValidated || !shimUrl) return;
+    void refreshShimData();
+  }, [endpointValidated, shimUrl]);
 
   useEffect(() => {
     syncFromLocation();

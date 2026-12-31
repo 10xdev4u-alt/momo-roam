@@ -148,10 +148,99 @@ token), `invalid_payload` (`content` required), `pairing_invalid_code`, `pairing
 Request-scoped errors echo `request_id`; when one matches an optimistically added user row, the UI
 marks that row failed and offers Retry.
 
-## What the protocol does not give the UI (Phase 1 status)
+## What the protocol does not give the UI
 
-- No session list, no history replay, no rename — sessions and titles are **local only**
-  (`localStorage`), messages are ephemeral.
-- No model/agent list — model switching stays a slash command for now.
+- No wire session list, history replay or rename — Phase 2 reads the session store through the
+  CLI-backed shim (below); live-only sessions stay local and ephemeral.
+- No wire model/agent lists — the model list comes from `momo models summary --json` via the shim;
+  agents are not exposed anywhere and model switching stays a slash command.
 - No tool calls, approvals, or idle/streaming status — the UI infers streaming from chunks and the
   pending/final exchange.
+
+## Phase 2 — history, sessions and model list via a CLI-backed shim
+
+Decision: **(a) a UI-side shim**, not compile-time-gated wire events.
+
+What the harness exposes today (checked on the Altare sandbox against the running gateway,
+`git -C momo status` clean at `e79bb08c`):
+
+| Need | What exists today |
+|---|---|
+| Session list | `momo history list [--limit N] [--offset N] --json` → `{ total, limit, offset, sessions: [{ session_id, message_count, first_message_at, last_message_at }] }` |
+| History replay | `momo history show <session_id> [--limit N] [--offset N] --json` → `{ session_id, total, limit, offset, messages: [{ role, content, created_at }] }` |
+| Model / provider list | `momo models summary --json` → `{ default_provider, default_model, providers: [{ name, has_key }] }` (no credential values) |
+| Cancel | already shipped in Phase 1 through the `/stop` chat command |
+| Agents list | not exposed by any CLI command — left out |
+| Wire events | none of the above exist on `web.zig` (`handleInboundEvent` only branches on `pairing_request` and `user_message`) |
+
+Both `history` commands read the same memory session store the gateway writes to (`src/main.zig:3319-3555`,
+`buildHistoryMemoryConfig(cfg.memory)`), so the shim sees live turns as soon as a turn is persisted. The
+history session key is `agent:<agent>:web:direct:<session_id>` (`web.zig:1567`, `agent_routing.zig:183-189`),
+so the UI derives its `?session_id=` value by stripping the prefix and a replayed session can be continued
+on the same wire session — verified live (below).
+
+Why not the gated WS events: they would require a new `src/channels/web_ui_events.zig` branch, a rebuild of
+the harness with `-Dweb_ui_events`, and a restart of the running gateway before the UI could show history
+at all. The shim needs no Zig change (default binary and test count untouched) and works against the
+already-running Momo today. The model route and its `momo models summary` output are read-only and expose
+`has_key` booleans only.
+
+### Shim
+
+`server/shim.mjs` (Node ≥ 20, no dependencies):
+
+```sh
+node server/shim.mjs --port 32124 --momo momo          # binds 127.0.0.1 by default
+```
+
+| Route | Backing command |
+|---|---|
+| `GET /health` | `momo --version` (cached) |
+| `GET /sessions?limit=50&offset=0` | `momo history list … --json`, each entry gains `ui_session_id` |
+| `GET /history?session_id=…&limit=100&offset=0` | `momo history show <id> … --json` |
+| `GET /models` | `momo models summary --json` |
+
+It runs `momo` with `execFile` (argv array, no shell), validates `session_id` against
+`[A-Za-z0-9_.:@-]{1,160}` (rejecting `-` prefixes), clamps `limit`/`offset`, strips the
+`info(memory): …` log lines Momo prints before its JSON, binds loopback by default, and sets
+`Access-Control-Allow-Origin` (`*`, or `--origin`). Nothing in the responses is a secret.
+
+### UI
+
+- Pair screen and Settings take an optional shim URL (`http://127.0.0.1:32124`).
+- Rail: an **On Momo** section lists saved sessions not yet opened here (id, message count, last-seen
+  time). Opening one loads its history into the transcript and reuses the derived `ui_session_id`, so
+  the same socket key continues the conversation.
+- Transcript: replayed `user`/`assistant` messages become ordinary user/answer rows (text-only, as
+  persisted); the session title is derived from the first user message. Loading and failure states have
+  a Retry.
+- Title bar: a read-only model chip from `models.summary` (`solar-mini-4-5:free` on the sandbox);
+  Settings lists the provider and its `key set`/`no key` state.
+- Persistence: history-origin sessions cache their replayed rows and the shim URL in `localStorage`;
+  live-only sessions stay ephemeral as in Phase 1.
+
+### Live verification (2026-12-31, Altare sandbox)
+
+Shim run on the device with `--momo` wrapping `ssh momo-altare momo` (the sandbox has no Node; the
+`momo` CLI reads the live store):
+
+```
+GET http://127.0.0.1:32125/sessions
+{"total":1,...,"sessions":[{"session_id":"agent:main:web:direct:s-2f32b3ed","ui_session_id":"s-2f32b3ed","message_count":2,...}]}
+GET /models
+{"default_provider":"custom:http://127.0.0.1:8686/v1","default_model":"custom:http://127.0.0.1:8686/v1/upstage/solar-mini-4-5:free",...}
+```
+
+`node scripts/live-check.mjs --url wss://momo.iac.indevs.in/ws-b389340801efade9 --shim http://127.0.0.1:32125`:
+
+```
+paired in 1789 ms
+model chip: solar-mini-4-5:free
+shim listed 1 saved session(s); opening "s-2f32b3ed / 2 msgs · 5h"
+replayed 1 user / 1 answer rows, title "One sentence: what model are you running on?"
+answer (12215 ms, status=done, 68 chars): Yes, I can see our earlier messages and I'm continuing this session.
+LIVE PASS
+```
+
+Afterwards `GET /history` for that session returned 4 messages — the replayed session continued on the
+same harness session (`docs/screenshots/live-desktop-history.png`).

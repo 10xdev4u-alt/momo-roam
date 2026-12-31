@@ -11,6 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { startMockServer } from '../spike/mock-webchannel-server.mjs';
+import { startShimServer } from '../server/shim.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(root, 'dist');
@@ -78,6 +79,53 @@ async function main() {
   await mkdir(shotsDir, { recursive: true });
 
   const mock = await startMockServer({ port: 0, path: '/ws-mock', chunkMs: 35, chunks: 12, quiet: true });
+  const shim = await startShimServer({
+    port: 0,
+    runMomo: async (args) => {
+      if (args[0] === '--version') return 'nullclaw dev\n';
+      if (args[0] === 'history' && args[1] === 'list') {
+        return (
+          'info(memory): memory plan resolved: backend=hybrid\n' +
+          JSON.stringify({
+            total: 1,
+            limit: 50,
+            offset: 0,
+            sessions: [
+              {
+                session_id: 'agent:main:web:direct:s-2f32b3ed',
+                message_count: 2,
+                first_message_at: '2026-12-31 04:43:31',
+                last_message_at: '2026-12-31 04:43:31',
+              },
+            ],
+          })
+        );
+      }
+      if (args[0] === 'history' && args[1] === 'show') {
+        return (
+          'info(memory): memory plan resolved: backend=hybrid\n' +
+          JSON.stringify({
+            session_id: args[2],
+            total: 2,
+            limit: 100,
+            offset: 0,
+            messages: [
+              { role: 'user', content: 'Hello Momo', created_at: '2026-12-31 04:43:31' },
+              { role: 'assistant', content: 'Hi there', created_at: '2026-12-31 04:43:32' },
+            ],
+          })
+        );
+      }
+      if (args[0] === 'models' && args[1] === 'summary') {
+        return JSON.stringify({
+          default_provider: 'custom:http://127.0.0.1:8686/v1',
+          default_model: 'custom:http://127.0.0.1:8686/v1/upstage/solar-mini-4-5:free',
+          providers: [{ name: 'custom:http://127.0.0.1:8686/v1', has_key: true }],
+        });
+      }
+      throw new Error(`unexpected momo args: ${args.join(' ')}`);
+    },
+  });
   const staticServer = await startStatic(dist);
   baseUrl = staticServer.url;
 
@@ -131,6 +179,7 @@ async function main() {
 
   await step('pairing with the mock WebChannel succeeds', async () => {
     await page.getByLabel('WebSocket endpoint').fill(mock.url);
+    await page.getByLabel(/History shim/).fill(shim.url);
     await page.getByRole('button', { name: 'Connect' }).click();
     await page.getByTestId('transcript').waitFor({ timeout: 8000 });
     await page.locator('.conn-chip', { hasText: 'Connected' }).waitFor({ timeout: 8000 });
@@ -248,7 +297,9 @@ async function main() {
     await page.keyboard.press('Enter');
     await page.getByTestId('settings-sheet').waitFor({ timeout: 4000 });
     assert(
-      (await page.getByTestId('settings-sheet').locator('code').innerText()).startsWith('ws://'),
+      (await page.getByTestId('settings-sheet').locator('code', { hasText: 'ws://' }).first().innerText()).startsWith(
+        'ws://',
+      ),
       'settings does not show the endpoint',
     );
     await page.keyboard.press('Escape');
@@ -270,6 +321,27 @@ async function main() {
     assert((await page.getByTestId('row-answer').count()) === 0, 'messages should be ephemeral');
     const stored = await page.evaluate(() => localStorage.getItem('momo-roam:v1'));
     assert(stored && JSON.parse(stored).endpoint === mock.url, 'endpoint not persisted');
+  });
+
+  // ── 6b. History shim: saved sessions, replay, model list ───────────────
+  await step('history shim lists saved sessions, replays a transcript and shows the model', async () => {
+    await page.getByTestId('server-sessions').waitFor({ timeout: 8000 });
+    await page.locator('[data-testid="server-session-row"]').first().waitFor({ timeout: 8000 });
+    const model = await page.getByTestId('model-chip').innerText();
+    assert(model.includes('solar-mini-4-5:free'), `model chip shows ${model}`);
+    await page.locator('[data-testid="server-session-row"]').first().click();
+    await page.locator('[data-testid="row-user"]', { hasText: 'Hello Momo' }).waitFor({ timeout: 8000 });
+    await page.locator('[data-testid="row-answer"]', { hasText: 'Hi there' }).waitFor({ timeout: 8000 });
+    const title = await page.locator('.titlebar-title').innerText();
+    assert(title === 'Hello Momo', `expected a title derived from history, got ${title}`);
+
+    // The replayed session survives a reload from the persisted cache.
+    await page.reload();
+    await page.locator('[data-testid="row-answer"]', { hasText: 'Hi there' }).waitFor({ timeout: 8000 });
+    assert(
+      (await page.locator('[data-testid="server-session-row"]').count()) === 0,
+      'opened history session should not be offered again',
+    );
   });
 
   // ── 7. Screenshots: 1440 and 375, light and dark ────────────────────────
@@ -315,6 +387,7 @@ async function main() {
 
   await browser.close();
   await mock.close();
+  await shim.close();
   staticServer.server.close();
 
   const failed = results.filter((r) => !r.ok);

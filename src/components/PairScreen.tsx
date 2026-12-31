@@ -3,18 +3,23 @@ import { Button } from '@earendil-works/elanor-react';
 import { normalizeEndpoint } from '../protocol/envelope';
 import { store, useAppState } from '../store/store';
 import { createNewSession } from '../lib/actions';
+import { setShimUrl } from '../lib/history';
+import { normalizeShimUrl } from '../history/shim';
 
 export function PairScreen() {
   const endpoint = useAppState((s) => s.endpoint);
+  const shimUrlStored = useAppState((s) => s.shimUrl);
   const connection = useAppState((s) => (s.activeSessionId ? s.sessions[s.activeSessionId]?.connection : undefined));
   const connectionError = useAppState((s) =>
     s.activeSessionId ? s.sessions[s.activeSessionId]?.connectionError : undefined,
   );
   const [url, setUrl] = useState(endpoint || 'ws://127.0.0.1:32123/');
   const [code, setCode] = useState('');
+  const [shim, setShim] = useState(shimUrlStored || '');
   const [localError, setLocalError] = useState<string | null>(null);
   const urlId = useId();
   const codeId = useId();
+  const shimId = useId();
 
   const busy = connection === 'connecting' || connection === 'pairing';
   const statusMessage = localError ?? connectionError ?? (busy ? 'Connecting to Momo…' : null);
@@ -26,9 +31,15 @@ export function PairScreen() {
       setLocalError('Enter a ws:// or wss:// address');
       return;
     }
+    const normalizedShim = shim.trim() ? normalizeShimUrl(shim) : '';
+    if (normalizedShim === null) {
+      setLocalError('Enter an http:// address for the history shim, or leave it empty');
+      return;
+    }
     setLocalError(null);
     if (store.getState().sessionOrder.length === 0) createNewSession();
     store.dispatch({ type: 'endpoint/set', endpoint: normalized, pairingCode: code.trim() });
+    setShimUrl(normalizedShim);
   }
 
   return (
@@ -73,6 +84,23 @@ export function PairScreen() {
           />
         </div>
 
+        <div className="pair-field">
+          <label htmlFor={shimId}>
+            History shim <span className="pair-hint">— optional; lists saved sessions and models</span>
+          </label>
+          <input
+            id={shimId}
+            className="pair-input"
+            type="text"
+            inputMode="url"
+            autoComplete="off"
+            spellCheck={false}
+            placeholder="http://127.0.0.1:32124"
+            value={shim}
+            onChange={(event) => setShim(event.target.value)}
+          />
+        </div>
+
         <div className="pair-actions">
           <Button hierarchy="primary" type="submit" pending={busy} disabled={busy}>
             {busy ? 'Connecting…' : 'Connect'}
@@ -84,7 +112,10 @@ export function PairScreen() {
 
         <ul className="pair-notes">
           <li>On loopback Momo pairs the socket itself, so the code can be left empty.</li>
-          <li>Session ids and titles are kept in this browser; messages are ephemeral until Momo exposes history.</li>
+          <li>
+            Session ids and titles are kept in this browser. Add the history shim (run{' '}
+            <code>node server/shim.mjs</code> next to Momo) to replay saved sessions and show the model list.
+          </li>
         </ul>
       </form>
     </main>

@@ -3,6 +3,7 @@ import { Button, EmptyState } from '@earendil-works/elanor-react';
 import { ContentCopyIcon } from '@earendil-works/elanor-icons-react/content-copy';
 import { store, useAppState } from '../store/store';
 import { sendToSession } from '../lib/actions';
+import { loadHistory } from '../lib/history';
 import { formatClock } from '../lib/format';
 import type { AnswerRow, Row, UserRow } from '../store/types';
 import { AnswerMarkdown } from './AnswerMarkdown';
@@ -118,6 +119,8 @@ export function Transcript() {
   };
 
   const pending = Boolean(session?.pendingRequestId);
+  const historyStatus = session?.historyStatus ?? 'idle';
+  const historyLoading = historyStatus === 'loading';
   const tickerLabel = session?.stopping ? 'Stopping…' : session?.streaming ? 'Momo is writing…' : 'Momo is thinking…';
 
   const offline = connection === 'error' || connection === 'disconnected';
@@ -140,17 +143,40 @@ export function Transcript() {
       )}
       <div className="transcript" ref={scrollerRef} onScroll={onScroll} data-testid="transcript">
         <div className="transcript-column">
-          {rows.length === 0 && !pending && (
+          {rows.length === 0 && !pending && !historyLoading && historyStatus !== 'error' && (
             <EmptyState.Root className="transcript-empty">
               <EmptyState.Body>
                 <EmptyState.Copy>
                   <EmptyState.Title level={2}>Say something to Momo</EmptyState.Title>
                   <EmptyState.Description>
-                    Answers stream in here. Sessions and titles stay in this browser; messages are ephemeral for now.
+                    Answers stream in here. Sessions and titles stay in this browser; add the history shim to replay
+                    saved sessions from Momo.
                   </EmptyState.Description>
                 </EmptyState.Copy>
               </EmptyState.Body>
             </EmptyState.Root>
+          )}
+
+          {historyLoading && rows.length === 0 && (
+            <div className="row-meta" data-testid="history-loading">
+              Loading history…
+            </div>
+          )}
+
+          {historyStatus === 'error' && (
+            <div className="row-error" role="alert" data-testid="history-error">
+              <span>Could not load history{session?.historyError ? ` — ${session.historyError}` : ''}</span>
+              <Button
+                hierarchy="tertiary"
+                density="compact"
+                data-testid="history-retry"
+                onClick={() => {
+                  if (activeId) void loadHistory(activeId);
+                }}
+              >
+                Retry
+              </Button>
+            </div>
           )}
 
           {activeId &&
