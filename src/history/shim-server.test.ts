@@ -149,3 +149,56 @@ describe('history shim server', () => {
     expect(response.headers.get('access-control-allow-methods')).toContain('GET');
   });
 });
+
+describe('history shim server behind a base path', () => {
+  let scopedShim: ChildProcess | undefined;
+  let scopedDir = '';
+  let scopedUrl = '';
+
+  beforeAll(async () => {
+    scopedDir = mkdtempSync(path.join(tmpdir(), 'momo-roam-shim-base-'));
+    const fake = path.join(scopedDir, 'fake-momo');
+    writeFileSync(fake, FAKE_MOMO);
+    chmodSync(fake, 0o755);
+    scopedShim = spawn(process.execPath, [shimPath, '--port', '0', '--momo', fake, '--base', '/momo-roam-shim/'], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    scopedUrl = await new Promise<string>((resolve, reject) => {
+      let out = '';
+      let err = '';
+      const timer = setTimeout(() => reject(new Error(`shim did not start: ${err}`)), 8000);
+      scopedShim!.stdout!.on('data', (chunk: Buffer) => {
+        out += chunk.toString();
+        const match = /listening on (http:\/\/\S+)/.exec(out);
+        if (match) {
+          clearTimeout(timer);
+          resolve(match[1]);
+        }
+      });
+      scopedShim!.stderr!.on('data', (chunk: Buffer) => {
+        err += chunk.toString();
+      });
+      scopedShim!.on('exit', (code) => {
+        clearTimeout(timer);
+        reject(new Error(`shim exited with ${code}: ${err}`));
+      });
+    });
+  });
+
+  afterAll(async () => {
+    scopedShim?.kill('SIGTERM');
+    if (scopedDir) rmSync(scopedDir, { recursive: true, force: true });
+  });
+
+  it('serves routes under the base and 404s outside it', async () => {
+    expect(scopedUrl).toMatch(/\/momo-roam-shim$/);
+    const health = await fetch(`${scopedUrl}/health`);
+    expect(health.status).toBe(200);
+    expect((await health.json()).ok).toBe(true);
+    const sessions = await fetch(`${scopedUrl}/sessions?limit=10&offset=0`);
+    expect(sessions.status).toBe(200);
+    expect((await sessions.json()).sessions[0].ui_session_id).toBe('s-abc');
+    const outside = await fetch(`${scopedUrl.replace('/momo-roam-shim', '')}/sessions`);
+    expect(outside.status).toBe(404);
+  });
+});

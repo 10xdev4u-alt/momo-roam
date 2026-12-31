@@ -10,6 +10,7 @@
 // and never returns credentials (models summary only reports `has_key`).
 //
 //   node server/shim.mjs [--host 127.0.0.1] [--port 32124] [--momo momo] [--origin http://localhost:5173]
+//                         [--base /momo-roam-shim]
 import { createServer } from 'node:http';
 import { execFile } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
@@ -74,6 +75,13 @@ export function defaultRunMomo(bin, args, timeoutMs = DEFAULT_TIMEOUT_MS) {
   });
 }
 
+function normalizeBase(value) {
+  const raw = String(value ?? '').trim();
+  if (!raw || raw === '/') return '';
+  const withSlash = raw.startsWith('/') ? raw : `/${raw}`;
+  return withSlash.endsWith('/') ? withSlash.slice(0, -1) : withSlash;
+}
+
 function parseOriginList(value) {
   const list = String(value ?? '*')
     .split(',')
@@ -135,6 +143,7 @@ export function startShimServer(options = {}) {
   const runMomo = options.runMomo ?? ((args) => defaultRunMomo(momoBin, args, timeoutMs));
   const host = options.host ?? '127.0.0.1';
   const port = options.port ?? 32124;
+  const base = normalizeBase(options.base ?? process.env.MOMO_ROAM_SHIM_BASE ?? '');
   let versionPromise = null;
 
   const momoVersion = () => {
@@ -183,13 +192,18 @@ export function startShimServer(options = {}) {
     }
 
     const url = new URL(req.url ?? '/', 'http://localhost');
+    const pathname = base ? url.pathname.slice(base.length) || '/' : url.pathname;
+    if (base && url.pathname !== base && !url.pathname.startsWith(`${base}/`)) {
+      fail(404, 'not_found', `Unknown route: ${url.pathname}`);
+      return;
+    }
     try {
-      if (url.pathname === '/health') {
+      if (pathname === '/health') {
         send(200, { ok: true, service: 'momo-roam-shim', momo: await momoVersion() });
         return;
       }
 
-      if (url.pathname === '/sessions') {
+      if (pathname === '/sessions') {
         const limit = intParam(url, 'limit', { def: 50, min: 1, max: 200 });
         const offset = intParam(url, 'offset', { def: 0, min: 0, max: 10_000_000 });
         if (limit === null || offset === null) {
@@ -208,7 +222,7 @@ export function startShimServer(options = {}) {
         return;
       }
 
-      if (url.pathname === '/history') {
+      if (pathname === '/history') {
         const sessionId = sessionIdParam(url);
         if (!sessionId) {
           fail(400, 'invalid_session_id', 'session_id is required and must match [A-Za-z0-9_.:@-]{1,160}');
@@ -243,13 +257,13 @@ export function startShimServer(options = {}) {
         return;
       }
 
-      if (url.pathname === '/models') {
+      if (pathname === '/models') {
         const out = await runMomo(['models', 'summary', '--json']);
         send(200, normalizeModels(extractJson(out)));
         return;
       }
 
-      fail(404, 'not_found', `Unknown route: ${url.pathname}`);
+      fail(404, 'not_found', `Unknown route: ${pathname}`);
     } catch (error) {
       fail(502, 'momo_cli_failed', error instanceof Error ? error.message : String(error));
     }
@@ -278,6 +292,7 @@ function parseArgs(argv) {
     port: 32124,
     momo: process.env.MOMO_BIN || 'momo',
     origin: process.env.MOMO_ROAM_SHIM_ORIGIN || '*',
+    base: process.env.MOMO_ROAM_SHIM_BASE || '',
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -285,9 +300,10 @@ function parseArgs(argv) {
     else if (arg === '--port') args.port = Number(argv[++i]);
     else if (arg === '--momo') args.momo = argv[++i];
     else if (arg === '--origin') args.origin = argv[++i];
+    else if (arg === '--base') args.base = argv[++i];
     else if (arg === '--help' || arg === '-h') {
       console.log(
-        'Usage: node server/shim.mjs [--host 127.0.0.1] [--port 32124] [--momo momo] [--origin <url[,url]>]',
+        'Usage: node server/shim.mjs [--host 127.0.0.1] [--port 32124] [--momo momo] [--origin <url[,url]>] [--base /path]',
       );
       process.exit(0);
     } else {
@@ -297,6 +313,11 @@ function parseArgs(argv) {
   }
   if (!Number.isInteger(args.port) || args.port < 0 || args.port > 65535) {
     console.error('Invalid --port');
+    process.exit(2);
+  }
+  args.base = normalizeBase(args.base);
+  if (args.base && !/^\/[A-Za-z0-9._~/-]+$/.test(args.base)) {
+    console.error('Invalid --base');
     process.exit(2);
   }
   return args;
@@ -314,8 +335,9 @@ if (isMain) {
     port: args.port,
     momoBin: args.momo,
     origins: args.origin,
+    base: args.base,
   });
-  console.log(`momo-roam-shim listening on ${started.url}`);
+  console.log(`momo-roam-shim listening on ${started.url}${args.base}`);
   const shutdown = () => {
     started.close().finally(() => process.exit(0));
   };

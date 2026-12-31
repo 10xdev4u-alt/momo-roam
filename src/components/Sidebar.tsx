@@ -6,6 +6,7 @@ import { store, useAppState } from '../store/store';
 import { createNewSession } from '../lib/actions';
 import { openServerSession, refreshShimData } from '../lib/history';
 import { parseHistoryTime } from '../history/shim';
+import { withBase } from '../lib/base';
 import { connectionLabel, formatRelativeTime } from '../lib/format';
 import type { ServerSessionInfo } from '../store/types';
 
@@ -64,7 +65,7 @@ export function Sidebar() {
             return (
               <a
                 key={id}
-                href={`/s/${encodeURIComponent(id)}`}
+                href={withBase(`/s/${encodeURIComponent(id)}`)}
                 className="session-row"
                 data-selected={selected || undefined}
                 aria-current={selected ? 'page' : undefined}

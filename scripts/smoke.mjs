@@ -16,6 +16,7 @@ import { startShimServer } from '../server/shim.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(root, 'dist');
+const BASE_PATH = '/momo-roam/';
 const shotsDir = path.join(root, 'docs', 'screenshots');
 const headed = process.argv.includes('--headed');
 
@@ -33,7 +34,13 @@ const MIME = {
 function startStatic(dir) {
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
-    let filePath = path.join(dir, decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname));
+    if (!url.pathname.startsWith(BASE_PATH)) {
+      res.writeHead(404);
+      res.end('not found');
+      return;
+    }
+    const local = url.pathname.slice(BASE_PATH.length);
+    let filePath = path.join(dir, decodeURIComponent(local === '' ? 'index.html' : local));
     const info = await stat(filePath).catch(() => null);
     if (!info || info.isDirectory()) filePath = path.join(dir, 'index.html'); // SPA fallback
     try {
@@ -128,7 +135,7 @@ async function main() {
     },
   });
   const staticServer = await startStatic(dist);
-  baseUrl = staticServer.url;
+  baseUrl = `${staticServer.url}${BASE_PATH}`;
 
   const executablePath = process.env.CHROMIUM_PATH || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined);
   const browser = await chromium.launch({ headless: !headed, executablePath, args: ['--no-sandbox'] });
@@ -482,29 +489,35 @@ async function main() {
       if (!link) return { ok: false, reason: 'no manifest link' };
       const response = await fetch(link.getAttribute('href'));
       const manifest = await response.json();
-      return { ok: true, manifest };
+      return {
+        ok: true,
+        manifest,
+        startPath: new URL(manifest.start_url, response.url).pathname,
+        scopePath: new URL(manifest.scope, response.url).pathname,
+      };
     });
     assert(manifestInfo.ok, `manifest link missing: ${manifestInfo.reason ?? ''}`);
     const manifest = manifestInfo.manifest;
     assert(manifest.name === 'Momo Roam' && manifest.short_name, 'manifest name/short_name missing');
     assert(manifest.display === 'standalone', 'manifest display is not standalone');
-    assert(manifest.start_url === '/', 'manifest start_url is not /');
+    assert(manifestInfo.startPath === BASE_PATH, `manifest start_url resolves to ${manifestInfo.startPath}`);
+    assert(manifestInfo.scopePath === BASE_PATH, `manifest scope resolves to ${manifestInfo.scopePath}`);
     const sizes = (manifest.icons ?? []).map((icon) => icon.sizes);
     assert(sizes.includes('192x192') && sizes.includes('512x512'), 'manifest icons lack 192/512');
 
-    const sw = await page.evaluate(async () => {
+    const sw = await page.evaluate(async (base) => {
       const registration = await Promise.race([
         navigator.serviceWorker.ready,
         new Promise((resolve) => setTimeout(() => resolve(null), 8000)),
       ]);
       if (!registration) return { ok: false, reason: 'timed out waiting for the service worker' };
-      const response = await fetch('/icons/icon-512.png');
+      const response = await fetch(`${base}icons/icon-512.png`);
       if (!response.ok) return { ok: false, reason: 'icon not served' };
-      return { ok: true, active: Boolean(registration.active), scope: registration.scope };
-    });
+      return { ok: true, active: Boolean(registration.active), scope: new URL(registration.scope).pathname };
+    }, BASE_PATH);
     assert(sw.ok, `service worker: ${sw.reason ?? ''}`);
     assert(sw.active, 'service worker is not active');
-    assert(sw.scope.endsWith('/'), `unexpected scope ${sw.scope}`);
+    assert(sw.scope === BASE_PATH, `unexpected scope ${sw.scope}`);
   });
 
   // ── 6h. Phase 3: E2E option ─────────────────────────────────────────────
